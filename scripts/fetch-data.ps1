@@ -6,6 +6,7 @@
     [string]$Python
 )
 $ErrorActionPreference = 'Stop'
+try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}
 $root = Split-Path $PSScriptRoot -Parent
 $data = Join-Path $root 'data'
 $extract = Join-Path $root 'tools\PaintingExtractor'
@@ -92,7 +93,7 @@ Path(sys.argv[3]).write_text(json.dumps(names, ensure_ascii=False, sort_keys=Tru
     if (Test-Path -LiteralPath "$root\build.ps1" -PathType Leaf) {
         '请重新编译以嵌入本地皮肤索引。'
     } else {
-        '本地名称、互动与语音表已写入 data\，重启 1.0.0.exe 即可生效（发行包已内置皮肤分类索引，无需重新编译）。'
+        '本地名称、互动与语音表已写入 data\。在程序内下载时，关闭下载窗口即生效。手动执行脚本后请重新打开程序。'
     }
 } finally {
     if ($work.StartsWith($root + '\scratch\fetch-') -and (Test-Path -LiteralPath $work)) {

@@ -123,7 +123,7 @@ namespace AzurLaneL2D
                 {
                     editor.Width = Px(308);
                     editor.Visible = open && !immersed && !loadingChromeHidden;
-                    edgeRail.Width = Px(24);
+                    edgeRail.Width = edgeRail.RailWidth;
                     edgeRail.Visible = !open && !immersed && !loadingChromeHidden;
                     return;
                 }
@@ -142,7 +142,7 @@ namespace AzurLaneL2D
         {
             if (!Visible || !IsHandleCreated) { SetDrawerOpen(drawerOpen, true); return; }
             float t = (float)drawerClock.Elapsed.TotalMilliseconds / (slidingRail ? 140 : 180);
-            int target = slidingRail ? Px(24) : drawerOpen ? Px(308) : 0;
+            int target = slidingRail ? edgeRail.RailWidth : drawerOpen ? Px(308) : 0;
             int width = drawerFrom + (int)Math.Round((target - drawerFrom) * PreviewTheme.EaseOut(t));
             if (slidingRail) edgeRail.Width = width;
             else editor.Width = width;
@@ -165,6 +165,16 @@ namespace AzurLaneL2D
         private sealed class EdgeRail : Control
         {
             private readonly StateTransition transition;
+            internal int RailWidth
+            {
+                get
+                {
+                    int glyph = Math.Max(TextRenderer.MeasureText("互", Font, Size.Empty, TextFormatFlags.NoPadding).Width,
+                        TextRenderer.MeasureText("动", Font, Size.Empty, TextFormatFlags.NoPadding).Width);
+                    return Math.Max(PreviewTheme.Px(this, 24), glyph + PreviewTheme.Px(this, 8));
+                }
+            }
+
             internal EdgeRail()
             {
                 SetStyle(PreviewTheme.PaintStyles, true);
@@ -182,8 +192,9 @@ namespace AzurLaneL2D
                 Graphics g = e.Graphics;
                 g.Clear(BackColor);
                 using (var pen = new Pen(PreviewTheme.BorderSubtle)) g.DrawLine(pen, 0, 0, 0, Height);
-                int w = PreviewTheme.Px(this, 20), h = PreviewTheme.Px(this, 72), y = (Height - h) / 2;
-                int x = PreviewTheme.Px(this, 2);
+                int x = PreviewTheme.Px(this, 2), w = RailWidth - 2 * x;
+                int line = Math.Max(Font.Height, PreviewTheme.Px(this, 20));
+                int h = Math.Max(PreviewTheme.Px(this, 72), 2 * line + w + 4 * x), y = (Height - h) / 2;
                 float hot = transition.Hot;
                 Color ink = PreviewTheme.LerpColor(PreviewTheme.InkSecondary, PreviewTheme.Accent, hot);
                 PreviewTheme.Box(g, new Rectangle(x, y, w, h), w / 2,
@@ -191,14 +202,14 @@ namespace AzurLaneL2D
                     PreviewTheme.LerpColor(PreviewTheme.BorderSubtle, PreviewTheme.AccentBorder, hot), 1);
                 PreviewTheme.DrawTriangle(g, new Rectangle(x + w / 6, y + h / 8, w * 2 / 3, w * 2 / 3), ink, ArrowDirection.Left);
                 for (int i = 0; i < 2; i++)
-                    TextRenderer.DrawText(g, i == 0 ? "互" : "动", Font, new Rectangle(x, y + h / 3 + w * i, w, w),
+                    TextRenderer.DrawText(g, i == 0 ? "互" : "动", Font, new Rectangle(x, y + h - 2 * x - line * (2 - i), w, line),
                         ink, PreviewTheme.LabelFlags | TextFormatFlags.HorizontalCenter);
             }
         }
 
         private static ComboBox Picker()
         {
-            return new LightComboBox { DropDownWidth = 272, Font = UiTheme.F(9, FontStyle.Regular) };
+            return new LightComboBox { DropDownWidth = PreviewTheme.Px(null, 272), Font = UiTheme.F(9, FontStyle.Regular) };
         }
 
         private sealed class EditorTabButton : DrawerButton
@@ -370,7 +381,7 @@ namespace AzurLaneL2D
             editor.Paint += delegate(object sender, PaintEventArgs e)
             { using (var pen = new Pen(PreviewTheme.BorderMid)) e.Graphics.DrawLine(pen, 0, 0, 0, editor.Height); };
             var canvas = new Panel { Dock = DockStyle.Fill, Margin = Padding.Empty };
-            edgeRail.Width = Px(24);
+            edgeRail.Width = edgeRail.RailWidth;
             edgeRail.Click += delegate { options.PerformClick(); };
             canvas.Controls.AddRange(new Control[] { surface, editor, edgeRail });
             layout.Controls.Add(canvas, 0, 2);
@@ -465,7 +476,9 @@ namespace AzurLaneL2D
             frame.Controls.Add(dialogue);
             Actions(voiceCard, 192, listen, stop);
             var manage = Card(pages[1], 338, 212, "语音与字幕管理");
-            Place(manage, EditorHint("播放延迟 · 毫秒"), 38, 26);
+            var delayLabel = EditorHint("播放延迟 · 毫秒");
+            Place(manage, delayLabel, 38, 26);
+            delayLabel.Width = Math.Max(1, delayLabel.Width - Px(110));
             delay.SetBounds(manage.ClientSize.Width - Px(114), Px(39), Px(102), Px(26));
             delay.Anchor = AnchorStyles.Top | AnchorStyles.Right;
             manage.Controls.Add(delay);
@@ -832,7 +845,7 @@ namespace AzurLaneL2D
                 }
                 catch (InteractionProfile.Conflict ex)
                 {
-                    profile = ReadProfile();
+                    profile = ReadProfile(model);
                     message = ex.Message + " 已重新载入配置。";
                 }
                 BindProfile();

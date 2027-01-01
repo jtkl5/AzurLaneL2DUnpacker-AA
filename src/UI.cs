@@ -182,7 +182,7 @@ namespace AzurLaneL2D
     public sealed partial class MainForm : Form
     {
         private readonly AppConfig _config;
-        private readonly NameMapping _nameMap;
+        private NameMapping _nameMap;
         private readonly ConcurrentQueue<Action> _uiQueue = new ConcurrentQueue<Action>();
         private int _drainPending;
         private readonly ToolTip _tip = new ToolTip();
@@ -668,7 +668,7 @@ namespace AzurLaneL2D
             _lvModels.Columns.Add("动作组", 60, HorizontalAlignment.Right);
             _lvModels.Columns.Add("贴图", 50, HorizontalAlignment.Right);
             _lvModels.Columns.Add("大小", 86, HorizontalAlignment.Right);
-            var rowHeight = new ImageList { ImageSize = new Size(1, Math.Max(24, 31 * DeviceDpi / 96)) };
+            var rowHeight = new ImageList { ImageSize = new Size(1, Math.Max(24, PreviewTheme.Px(this, 31))) };
             _lvModels.SmallImageList = rowHeight;
             _lvModels.Disposed += delegate { rowHeight.Dispose(); };
             _lvModels.OwnerDraw = true;
@@ -750,7 +750,7 @@ namespace AzurLaneL2D
             _logToggle.Click += delegate
             {
                 bool expand = !logPanel.Visible;
-                panel.RowStyles[3].Height = expand ? 106f * DeviceDpi / 96f : 0;
+                panel.RowStyles[3].Height = expand ? PreviewTheme.Px(this, 106) : 0;
                 logPanel.Visible = expand;
                 _logToggle.Text = expand ? "收起日志  ▾" : "运行日志  ▴";
                 if (expand) _txtLog.ScrollToCaret();
@@ -801,10 +801,10 @@ namespace AzurLaneL2D
             using (var brush = new SolidBrush(fill)) e.Graphics.FillRectangle(brush, box);
             if (e.ColumnIndex == 0 && selected)
                 using (var brush = new SolidBrush(UiTheme.Accent))
-                    e.Graphics.FillRectangle(brush, box.Left, box.Top, 3 * DeviceDpi / 96, box.Height);
+                    e.Graphics.FillRectangle(brush, box.Left, box.Top, PreviewTheme.Px(this, 3), box.Height);
             if (marking && e.ColumnIndex == 0)
             {
-                int side = 15 * DeviceDpi / 96;
+                int side = PreviewTheme.Px(this, 15);
                 ControlPaint.DrawCheckBox(e.Graphics, box.Left + side / 2, box.Top + (box.Height - side) / 2,
                     side, side, selected ? ButtonState.Checked : ButtonState.Normal);
                 box.X += side * 2;
@@ -1147,8 +1147,8 @@ namespace AzurLaneL2D
             base.OnShown(e);
             try
             {
-                _split.Panel1MinSize = Math.Min(420 * DeviceDpi / 96, _split.Width / 2);
-                _split.Panel2MinSize = Math.Min(305 * DeviceDpi / 96, _split.Width / 2 - _split.SplitterWidth);
+                _split.Panel1MinSize = Math.Min(PreviewTheme.Px(this, 420), _split.Width / 2);
+                _split.Panel2MinSize = Math.Min(PreviewTheme.Px(this, 305), _split.Width / 2 - _split.SplitterWidth);
                 int desired = (int)(_split.Width * 0.64);
                 int max = _split.Width - _split.Panel2MinSize - _split.SplitterWidth;
                 if (max < _split.Panel1MinSize) max = _split.Panel1MinSize;
@@ -1165,8 +1165,48 @@ namespace AzurLaneL2D
             {
                 RefreshModelsAsync().ContinueWith(delegate { }, System.Threading.Tasks.TaskContinuationOptions.OnlyOnFaulted);
             }
+#if DATA_FETCHER
+            if (DataFetcher.ShouldPromptOnStartup(_config))
+            {
+                BeginInvoke((Action)delegate { if (!_closing && !IsDisposed) OpenDataFetcher(true); });
+                return;
+            }
+#endif
             if (!_config.OfflineLiveConfig) SyncLiveConfig();
         }
+
+#if DATA_FETCHER
+        private void OpenDataFetcher(bool startupPrompt)
+        {
+            using (var dlg = new DataFetchDialog(startupPrompt))
+            {
+                dlg.ApplyTheme(_config.GalleryDark);
+                dlg.ShowDialog(this);
+                if (startupPrompt && dlg.DontAskAgain)
+                {
+                    _config.SkipDataPrompt = true;
+                    _config.SaveQuiet();
+                }
+                if (_closing || IsDisposed) return;
+                if (dlg.CompletedSuccessfully) ReloadLocalDataTables();
+                else if (startupPrompt && !_config.OfflineLiveConfig) SyncLiveConfig();
+            }
+        }
+
+        private async void ReloadLocalDataTables()
+        {
+            _nameMap = NameMapping.Load(AppPaths.NamesJsonPath);
+            wiki = WikiTags.LoadDefault();
+            SetCue(_txtSearch, wiki.Available ? "搜索舰船、皮肤、资源名或标签" : "搜索舰船、皮肤或资源名");
+            _txtSearch.AccessibleName = wiki.Available ? "搜索资源名、舰船、皮肤或标签" : "搜索资源名、舰船或皮肤";
+            VoiceSource.ReloadTables();
+            if (Directory.Exists(OutputPath) && !_busy && !_scanning && !_deleting)
+            {
+                if (!await RefreshModelsAsync()) return;
+            }
+            if (!_closing && !IsDisposed) _lblStatus.Text = "本地名称、互动与语音表已刷新";
+        }
+#endif
 
         private bool syncingLive;
         private async void SyncLiveConfig()
@@ -1514,6 +1554,12 @@ namespace AzurLaneL2D
             {
                 NameMapping names = _nameMap;
                 List<ModelInfo> found = await Task.Run(delegate { return SkinScanner.Scan(dir, names); });
+                // A download may have completed while the initial scan was using the old names.
+                if (names != _nameMap && !_closing && !IsDisposed)
+                {
+                    names = _nameMap;
+                    found = await Task.Run(delegate { return SkinScanner.Scan(dir, names); });
+                }
                 if (_closing || IsDisposed || !string.Equals(dir, OutputPath, StringComparison.OrdinalIgnoreCase)) return false;
                 _allModels.Clear();
                 _libraryRoot = Path.GetFullPath(dir);
@@ -1643,7 +1689,7 @@ namespace AzurLaneL2D
             if (_lvModels.Columns.Count < 6 || _lvModels.ClientSize.Width < 100) return;
             // Reserve space even while the native list is still adding its vertical scrollbar.
             int width = _lvModels.Width - SystemInformation.VerticalScrollBarWidth - 3;
-            float scale = DeviceDpi / 96f;
+            float scale = PreviewTheme.Dpi(this) / 96f;
             bool wide = width >= 665 * scale;
             int[] widths = { 0, (int)(79 * scale), 0, wide ? (int)(61 * scale) : 0,
                 wide ? (int)(46 * scale) : 0, (int)(86 * scale) };
@@ -2071,9 +2117,9 @@ namespace AzurLaneL2D
                     ? "仅处理选中的 PNG 图片。" : "模型目录内的贴图、动作、语音缓存和互动设置将一并移除。") +
                     "\n不会改动游戏原包。若 Windows 提示永久删除，可选择取消。\n输出目录  " + prefix;
                 list.BeginUpdate();
-                list.Columns.Add("皮肤", 176 * DeviceDpi / 96);
-                list.Columns.Add("范围", 112 * DeviceDpi / 96);
-                list.Columns.Add("资源路径 / 跳过原因", 330 * DeviceDpi / 96);
+                list.Columns.Add("皮肤", PreviewTheme.Px(this, 176));
+                list.Columns.Add("范围", PreviewTheme.Px(this, 112));
+                list.Columns.Add("资源路径 / 跳过原因", PreviewTheme.Px(this, 330));
                 foreach (var item in Plan.Skipped) AddRow(item.Key, "跳过", item.Value.Replace("\n", "  "), true);
                 foreach (var item in Plan.Ready)
                     foreach (var path in item.Value)
@@ -2081,7 +2127,7 @@ namespace AzurLaneL2D
                 list.EndUpdate();
                 list.AutoResizeColumns(ColumnHeaderAutoResizeStyle.ColumnContent);
                 for (int i = 0; i < 3; i++)
-                    list.Columns[i].Width = Math.Max(list.Columns[i].Width + 12, new[] { 176, 112, 330 }[i] * DeviceDpi / 96);
+                    list.Columns[i].Width = Math.Max(list.Columns[i].Width + 12, PreviewTheme.Px(this, new[] { 176, 112, 330 }[i]));
                 confirm.Enabled = count > 0;
                 if (count == 0) cancel.Text = "关闭";
             }

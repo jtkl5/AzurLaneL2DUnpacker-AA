@@ -7,13 +7,13 @@ $src = Join-Path $root 'src'
 $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 if (-not (Test-Path $csc)) { throw "csc.exe not found: $csc (requires 64-bit .NET Framework 4.8)" }
 $files = @((Join-Path $src 'LiveCatalog.cs'),(Join-Path $src 'Immersive.cs'),(Join-Path $src 'InteractionSequence.cs'),(Join-Path $src 'InteractionEvents.cs'),(Join-Path $src 'FramePacer.cs'))
-foreach ($name in 'Core.cs','PreviewTheme.cs','LoadingArt.cs','AssetLayout.cs','SkinFinder.cs','Gallery.cs','ImageSearch.cs','ImageSearchForm.cs','WikiTags.cs','SkinCardGrid.cs','SkinFinderForm.cs','PreviewModel.cs','SpineModel.cs','CubismModel.cs','ModelSurface.cs','TextureFilter.cs','PictureQuality.cs','ExperimentalAi.cs','TextureUpscale.cs','LivePreview.cs','MotionPicker.cs','InteractionPanel.cs','InteractionProfile.cs','HitDetection.cs','VoicePlayer.cs','VoiceSource.cs','PaintingPreview.cs','UI.cs','Program.cs') {
+foreach ($name in 'Core.cs','DataFetcher.cs','PreviewTheme.cs','LoadingArt.cs','AssetLayout.cs','SkinFinder.cs','Gallery.cs','ImageSearch.cs','ImageSearchForm.cs','WikiTags.cs','SkinCardGrid.cs','SkinFinderForm.cs','PreviewModel.cs','SpineModel.cs','CubismModel.cs','ModelSurface.cs','TextureFilter.cs','PictureQuality.cs','ExperimentalAi.cs','TextureUpscale.cs','LivePreview.cs','MotionPicker.cs','InteractionPanel.cs','InteractionProfile.cs','HitDetection.cs','VoicePlayer.cs','VoiceSource.cs','PaintingPreview.cs','UI.cs','Program.cs') {
     $p = Join-Path $src $name
     if (-not (Test-Path $p)) { throw "missing source: $p" }
     $files += $p
 }
 $out = if ($TestOutput) { $TestOutput } else { Join-Path $root '1.0.0.exe' }
-$argsList = @('/nologo','/langversion:5','/target:winexe','/codepage:65001','/optimize+','/unsafe+','/platform:x64','/debug-')
+$argsList = @('/nologo','/langversion:5','/define:DATA_FETCHER','/target:winexe','/codepage:65001','/optimize+','/unsafe+','/platform:x64','/debug-')
 $manifest = Join-Path $src 'app.manifest'
 if (Test-Path $manifest) { $argsList += ('/win32manifest:' + $manifest) }
 $ico = Join-Path $src 'app.ico'

@@ -249,6 +249,6 @@ namespace AzurLaneL2D
 
     public sealed partial class MainForm
     {
-        readonly WikiTags wiki=WikiTags.LoadDefault();
+        private WikiTags wiki = WikiTags.LoadDefault();
     }
 }

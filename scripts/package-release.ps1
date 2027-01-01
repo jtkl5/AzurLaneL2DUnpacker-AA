@@ -1,9 +1,18 @@
 ﻿[CmdletBinding(DefaultParameterSetName='Source')]
 param(
     [Parameter(ParameterSetName='Source',Position=0)][string]$OutputDir,
-    [Parameter(ParameterSetName='Bundle')][switch]$ReleaseBundle
+    [Parameter(ParameterSetName='Bundle')][switch]$ReleaseBundle,
+    [Parameter(ParameterSetName='Bundle')][switch]$IncludeWikiTags,
+    [Parameter(ParameterSetName='Bundle')][switch]$IncludeLocalData
 )
 $ErrorActionPreference = 'Stop'
+if ($IncludeWikiTags -and !$ReleaseBundle) { throw '-IncludeWikiTags requires -ReleaseBundle.' }
+if ($IncludeLocalData -and !$ReleaseBundle) { throw '-IncludeLocalData requires -ReleaseBundle.' }
+$localTables = @('names.json','live-catalog.json','voice-map.json','voice-map-extra.json',
+    'ship_skin_words.json','voice-lines-extra.json','oath-lines.json','interaction-states.json','interaction-actions.json')
+$bundleTables = @()
+if ($IncludeLocalData) { $bundleTables += $localTables }
+if ($IncludeWikiTags) { $bundleTables += 'wiki-tags.json' }
 $root = Split-Path $PSScriptRoot -Parent
 function Assert-PlainPath([string]$path) {
     while ($path) {
@@ -86,18 +95,23 @@ function Copy-BundleTool([string]$from, [string]$to) {
     }
 }
 
-function Get-BundleFiles([string]$folder) {
+function Get-BundleFiles([string]$folder, [string]$stage = $folder) {
     foreach ($item in Get-ChildItem -LiteralPath $folder -Force) {
+        $rel = $item.FullName.Substring($stage.Length + 1)
+        $table = !$item.PSIsContainer -and $item.Name -cin $bundleTables -and $rel -ceq "data\$($item.Name)"
         if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
             $item.Name -like 'fmod*' -or $item.Name -like 'pyfmodex*' -or $item.Extension -eq '.pyc' -or
             $item.Name -in 'tests','__pycache__','unitypy-1.25.0.dist-info','AGENTS.md','路径规划.md',
                 'AssetStudioFBXNative.dll','win-x86','Live2DCubismCore.dll',
-                'Output','CardCache','VoiceCache','scratch','settings.json','oath-lines.json','wiki-tags.json' -or
+                'Output','CardCache','VoiceCache','scratch','settings.json','skin-catalog.json' -or
+            $item.Name -like '*.checked' -or
+            (!$table -and ($item.Name -in $localTables -or $item.Name -eq 'wiki-tags.json' -or
+                $item.Name -like 'ship_skin_words*' -or ($rel -like 'data\*' -and $rel -cne 'data\README.md'))) -or
             $item.Name -like 'preview-*.txt' -or $item.Name -like '*.interaction.json' -or
-            $item.Name -like 'ship_skin_words*' -or $item.Extension -eq '.onnx') {
+            $item.Extension -eq '.onnx') {
             throw "Forbidden bundle item: $($item.FullName)"
         }
-        if ($item.PSIsContainer) { Get-BundleFiles $item.FullName }
+        if ($item.PSIsContainer) { Get-BundleFiles $item.FullName $stage }
         else { $item }
     }
 }
@@ -147,6 +161,18 @@ function New-ReleaseBundle {
         foreach ($rel in 'LICENSE','README.md','使用说明.txt','docs\THIRD_PARTY_NOTICES.md','scripts\fetch-data.ps1','data\README.md') {
             [IO.Directory]::CreateDirectory((Split-Path "$stage\$rel" -Parent)) | Out-Null
             [IO.File]::Copy("$root\$rel","$stage\$rel")
+        }
+        foreach ($nameOfTable in $bundleTables) {
+            $source = "$root\data\$nameOfTable"
+            $copy = "$stage\data\$nameOfTable"
+            Assert-PlainPath $source
+            Assert-PlainPath $copy
+            if (!(Test-Path -LiteralPath $source -PathType Leaf)) { throw "Expected data file: $source" }
+            [IO.File]::Copy($source,$copy)
+            if ((Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash -ne
+                (Get-FileHash -LiteralPath $copy -Algorithm SHA256).Hash) {
+                throw "Bundle copy mismatch: data\$nameOfTable"
+            }
         }
         foreach ($rel in 'Voice\vgmstream\COPYING','Voice\vgmstream\THIRD_PARTY.txt','AssetStudioModCLI\LICENSE',
             'AssetStudioModCLI\AssetStudioModCLI.exe','PaintingRuntime\python.exe','Voice\vgmstream\vgmstream-cli.exe') {

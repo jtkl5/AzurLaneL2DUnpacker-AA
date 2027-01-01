@@ -4,6 +4,7 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
 namespace AzurLaneL2D
@@ -197,9 +198,43 @@ namespace AzurLaneL2D
             dropDown.Disposed += delegate { timer.Dispose(); };
         }
 
+        [DllImport("user32.dll")] private static extern IntPtr GetDC(IntPtr window);
+        [DllImport("user32.dll")] private static extern int ReleaseDC(IntPtr window, IntPtr dc);
+        [DllImport("gdi32.dll")] private static extern int GetDeviceCaps(IntPtr dc, int index);
+        [DllImport("user32.dll")] private static extern uint GetDpiForWindow(IntPtr window);
+        private static readonly int SystemDpi = ReadSystemDpi();
+        private static bool missingWindowDpi;
+
+        private static int ReadSystemDpi()
+        {
+            IntPtr dc = GetDC(IntPtr.Zero);
+            if (dc == IntPtr.Zero) return 96;
+            try { return Math.Max(96, GetDeviceCaps(dc, 88)); } // LOGPIXELSX
+            finally { ReleaseDC(IntPtr.Zero, dc); }
+        }
+
+        public static int Dpi(Control c)
+        {
+            if (c != null)
+            {
+                int dpi = c.DeviceDpi;
+                if (dpi > 96) return dpi;
+                if (!missingWindowDpi && c.IsHandleCreated)
+                {
+                    try
+                    {
+                        dpi = (int)GetDpiForWindow(c.Handle);
+                        if (dpi >= 96) return dpi;
+                    }
+                    catch (EntryPointNotFoundException) { missingWindowDpi = true; }
+                }
+            }
+            return SystemDpi;
+        }
+
         public static int Px(Control c, int dip)
         {
-            return (int)Math.Round(dip * (c == null ? 96f : c.DeviceDpi) / 96f);
+            return (int)Math.Round(dip * Dpi(c) / 96f);
         }
 
         public static GraphicsPath RoundedRect(Rectangle rect, int radius)
@@ -691,8 +726,7 @@ namespace AzurLaneL2D
                 PreviewTheme.LerpColor(PreviewTheme.BorderMid, PreviewTheme.Accent, a), PreviewTheme.AccentLight, h);
             Color ink = !Enabled ? PreviewTheme.InkMuted : PreviewTheme.LerpColor(PreviewTheme.InkSecondary, Color.White, a);
             PreviewTheme.Box(g, ClientRectangle, Height / 2, fill, border, PreviewTheme.Px(this, 1));
-            bool compact = Width <= PreviewTheme.Px(this, 58);
-            int dot = PreviewTheme.Px(this, compact ? 5 : 7), gap = PreviewTheme.Px(this, compact ? 4 : 5);
+            int dot = PreviewTheme.Px(this, 7), gap = PreviewTheme.Px(this, 5);
             using (Font bold = Checked ? new Font(Font, FontStyle.Bold) : null)
             {
                 Font label = bold ?? Font;
@@ -700,7 +734,7 @@ namespace AzurLaneL2D
                 int x = Math.Max(gap, (Width - width - gap - dot) / 2);
                 g.SmoothingMode = SmoothingMode.AntiAlias;
                 using (Brush brush = new SolidBrush(ink))
-                    g.FillEllipse(brush, x, (Height - dot) / 2, dot, dot);
+                    g.FillEllipse(brush, x, (Height - dot) / 2f, dot, dot);
                 x += dot + gap;
                 if (Width > x + gap)
                     TextRenderer.DrawText(g, Text, label, new Rectangle(x, 0, Width - x - gap, Height),
@@ -740,7 +774,7 @@ namespace AzurLaneL2D
         {
             Graphics g = e.Graphics;
             g.Clear(BackColor);
-            bool compact = Width < PreviewTheme.Px(this, 100);
+            bool compact = Text == "互动";
             int gap = PreviewTheme.Px(this, compact ? 4 : 6), size = PreviewTheme.Px(this, compact ? 16 : 18);
             int arrow = PreviewTheme.Px(this, compact ? 10 : 12);
             Color ink = Enabled ? PreviewTheme.Accent : PreviewTheme.InkMuted;
@@ -1066,7 +1100,7 @@ namespace AzurLaneL2D
                 dark ? PreviewTheme.AccentLight : PreviewTheme.Accent, Math.Max(transition.Active, transition.Hot * .55f));
             PreviewTheme.Box(g, ClientRectangle, PreviewTheme.Px(this, 7), BackColor, edge, PreviewTheme.Px(this, 1));
             if (!search) return;
-            float u = DeviceDpi / 96f, y = Height / 2f;
+            float u = PreviewTheme.Dpi(this) / 96f, y = Height / 2f;
             using (var pen = new Pen(dark ? Color.LightSteelBlue : PreviewTheme.InkSecondary, 1.6f * u))
             {
                 g.SmoothingMode = SmoothingMode.AntiAlias;

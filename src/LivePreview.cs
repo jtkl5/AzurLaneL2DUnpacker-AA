@@ -144,6 +144,18 @@ namespace AzurLaneL2D
     internal sealed class TimeReadoutLabel : Label
     {
         private readonly Font currentFont = UiTheme.F(9F, FontStyle.Bold);
+        private int reservedWidth;
+
+        internal int RequiredWidth
+        {
+            get
+            {
+                int width = TextRenderer.MeasureText(Text, currentFont, Size.Empty, TextFormatFlags.NoPadding).Width;
+                int template = TextRenderer.MeasureText("00.0 / 00.0s", currentFont, Size.Empty, TextFormatFlags.NoPadding).Width;
+                reservedWidth = Math.Max(reservedWidth, Math.Max(width, template) + PreviewTheme.Px(this, 12));
+                return reservedWidth;
+            }
+        }
 
         protected override void OnPaint(PaintEventArgs e)
         {
@@ -185,10 +197,8 @@ namespace AzurLaneL2D
             alternatePath = alternate;
             BackColor = PreviewTheme.StageLight;
             StartPosition = FormStartPosition.CenterScreen;
-            AutoScaleMode = AutoScaleMode.Dpi;
-            MinimumSize = new Size(680, 515);
-            var area = Screen.PrimaryScreen.WorkingArea;
-            ClientSize = new Size(Math.Min(1090, area.Width - 50), Math.Min(820, area.Height - 90));
+            AutoScaleMode = AutoScaleMode.None;
+            LivePreviewForm.SizeForDesktop(this);
             Text = SkinPairs.Label;
         }
 
@@ -198,9 +208,13 @@ namespace AzurLaneL2D
                 LoadingArt.DrawStageBackdrop(e.Graphics, ClientRectangle, false);
         }
 
-        protected override void OnLoad(EventArgs e)
+        private bool initialViewStarted;
+
+        protected override void OnShown(EventArgs e)
         {
-            base.OnLoad(e);
+            base.OnShown(e);
+            if (initialViewStarted || IsDisposed || Disposing) return;
+            initialViewStarted = true;
             originalPath=currentPath;
             originalAlternate=alternatePath;
             OpenViewAsync(currentPath, alternatePath, false);
@@ -349,6 +363,16 @@ namespace AzurLaneL2D
 
     internal sealed partial class LivePreviewForm : Form
     {
+        internal static void SizeForDesktop(Form form)
+        {
+            var area = Screen.PrimaryScreen.WorkingArea;
+            var frame = form.Size - form.ClientSize;
+            form.MinimumSize = new Size(Math.Min(area.Width, PreviewTheme.Px(form, 680) + frame.Width),
+                Math.Min(area.Height, PreviewTheme.Px(form, 515) + frame.Height));
+            form.ClientSize = new Size(Math.Min(PreviewTheme.Px(form, 1090), area.Width - frame.Width),
+                Math.Min(PreviewTheme.Px(form, 820), area.Height - frame.Height));
+        }
+
         internal bool DeferShownLoad;
         private bool loadingModel, startupCompleted;
         private CancellationTokenSource loadCancel;
@@ -359,7 +383,7 @@ namespace AzurLaneL2D
         private readonly PreviewButton bgToggle = new PreviewButton("contrast", "", false) { AccessibleName = "切换画布底色" };
         private readonly Label previewTitle = new Label();
         private string fullTitle;
-        private readonly Label status = new TimeReadoutLabel();
+        private readonly TimeReadoutLabel status = new TimeReadoutLabel();
         private readonly Timer timer = new Timer { Interval = 16 };
         private readonly Stopwatch clock = new Stopwatch();
         private readonly string modelPath;
@@ -483,21 +507,19 @@ namespace AzurLaneL2D
             }
             else Text = "Live2D 窗口预览   ·   " + Path.GetFileName(path).Replace(".model3.json", "");
             StartPosition = FormStartPosition.CenterScreen;
-            AutoScaleMode = AutoScaleMode.Dpi;
+            AutoScaleMode = AutoScaleMode.None;
             Font = UiTheme.F(9F, FontStyle.Regular);
             BackColor = PreviewTheme.StageLight;
-            MinimumSize = new Size(680, 515);
-            var area = Screen.PrimaryScreen.WorkingArea;
-            ClientSize = new Size(Math.Min(1090, area.Width - 50), Math.Min(820, area.Height - 90));
+            LivePreviewForm.SizeForDesktop(this);
             KeyPreview = true;
             var layout = previewLayout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 5, Margin = Padding.Empty };
             previewLayout.BackColor = PreviewTheme.StageLight;
             layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 54));
+            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, Px(54)));
             layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 0));
             layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 32));
-            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 60));
+            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, Px(32)));
+            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, Px(60)));
             foreach (Panel strip in new[] { bar, captions, bottom })
             {
                 strip.Dock = DockStyle.Fill;
@@ -664,15 +686,17 @@ namespace AzurLaneL2D
             layout.Controls.Add(bottom, 0, 4);
             Controls.Add(layout);
 
+            Func<Control, int, int, int> buttonWidth = (button, minimum, extra) =>
+                Math.Max(Px(minimum), TextRenderer.MeasureText(button.Text, button.Font, Size.Empty,
+                    TextFormatFlags.NoPadding).Width + Px(extra));
             responsive = delegate {
                 if (loadingChromeHidden || immersed || IsDisposed || Disposing) return;
                 int w = ClientSize.Width;
                 bool compact = w < Px(860), wide = w >= Px(1080);
                 bool tight = !wide && w < Px(1000) && (change != null || ChangeForm != null);
-                int pad = Px(compact ? 6 : 14), gap = Px(compact || tight ? 4 : 7);
+                int pad = Px(compact ? 6 : 14), gap = Px(compact ? 2 : tight ? 4 : 7);
                 int topHeight = Px(54), h = Px(32), y = (topHeight - h) / 2;
                 int bottomHeight = Math.Max(Px(60), picker.PreferredSize.Height + Px(16));
-                layout.RowStyles[0].Height = topHeight;
                 layout.RowStyles[1].Height = 0;
                 layout.RowStyles[3].Height = Px(32);
                 layout.RowStyles[4].Height = bottomHeight;
@@ -688,31 +712,46 @@ namespace AzurLaneL2D
                 {
                     formButton.Text = wide ? "切换形态" : "形态";
                     formButton.IconOnly = false;
-                    formButton.Icon = compact ? "form" : "switch";
-                    placeRight(formButton, Px(compact ? 38 : wide ? 92 : 62));
+                    formButton.Icon = "switch";
+                    placeRight(formButton, buttonWidth(formButton, wide ? 92 : 62, 36));
                 }
                 if (change != null)
                 {
-                    change.IconOnly = compact;
-                    placeRight(change, Px(compact ? 34 : 80));
+                    placeRight(change, buttonWidth(change, compact ? 62 : 80, 34));
                 }
                 placeRight(bgToggle, Px(34));
                 qualityButton.IconOnly = compact || (tight && change != null && ChangeForm != null);
                 SizeQualityButton();
                 placeRight(qualityButton, qualityButton.Width);
                 options.Text = compact || tight ? "互动" : "语音与互动";
-                placeRight(options, Px(compact || tight ? 72 : 134));
-                placeRight(immerse, Px(compact ? 78 : 108));
-                int cell = Px(compact ? 48 : wide ? 69 : tight ? 52 : 56), inner = Px(4);
+                placeRight(options, buttonWidth(options, compact || tight ? 72 : 134, compact || tight ? 44 : 54));
+                placeRight(immerse, buttonWidth(immerse, compact ? 78 : 108, 40));
+                int cell = Px(compact ? 48 : wide ? 64 : tight ? 52 : 56), inner = Px(compact ? 2 : 4);
+                foreach (Control pill in toggles.Controls)
+                {
+                    using (var bold = new Font(pill.Font, FontStyle.Bold))
+                    {
+                        int textWidth = Math.Max(TextRenderer.MeasureText(pill.Text, pill.Font, Size.Empty, TextFormatFlags.NoPadding).Width,
+                            TextRenderer.MeasureText(pill.Text, bold, Size.Empty, TextFormatFlags.NoPadding).Width);
+                        cell = Math.Max(cell, textWidth + Px(7) + Px(5) + Px(16));
+                    }
+                }
                 int tray = 4 * cell + 5 * inner;
-                int tx = Math.Min(right - tray - gap, (w - tray) / 2);
-                toggles.SetBounds(tx, Px(8), tray, Px(38));
+                // Large fonts can consume the whole title area. Give the tray its own row if needed.
+                bool wrap = right - tray - gap < pad;
+                layout.RowStyles[0].Height = topHeight + (wrap ? Px(44) : 0);
+                int tx = wrap ? (w - tray) / 2 : Math.Min(right - tray - gap, (w - tray) / 2);
+                toggles.SetBounds(tx, wrap ? topHeight : Px(8), tray, Px(38));
                 for (int i = 0; i < 4; i++)
                     toggles.Controls[i].SetBounds(inner + i * (cell + inner), Px(4), cell, Px(30));
                 badge.SetBounds(pad, y, TextRenderer.MeasureText(badgeText, badge.Font, Size.Empty,
                     TextFormatFlags.NoPadding).Width + Px(2), h);
-                int left = badge.Right + gap;
-                previewTitle.SetBounds(left, y, Math.Max(1, tx - left - gap), h);
+                int titleEnd = wrap ? right : tx - gap;
+                bool showBadge = badge.Right <= titleEnd;
+                badge.Visible = showBadge;
+                int left = showBadge ? badge.Right + gap : pad;
+                previewTitle.Visible = titleEnd > left + Px(12);
+                previewTitle.SetBounds(left, y, Math.Max(1, titleEnd - left), h);
                 FitPreviewTitle();
                 shortcuts.Text = compact ? "Ctrl+F 动作 · 空格 播放/暂停 · 滚轮 缩放 · 左键 平移 · F11 全屏" :
                     "Ctrl+F 搜索动作   ·   空格 播放/暂停   ·   滚轮 缩放   ·   左键 平移   ·   F11 全屏";
@@ -722,10 +761,10 @@ namespace AzurLaneL2D
                 picker.SetBounds(pad, (bottomHeight - picker.Height) / 2, Px(compact ? 132 : wide ? 226 : 174), picker.Height);
                 pause.SetBounds(picker.Right + gap, y, Px(compact ? 32 : 40), h);
                 restart.SetBounds(pause.Right + gap, y, Px(32), h);
-                entryButton.SetBounds(restart.Right + gap, y, Px(compact ? 38 : 50), h);
+                entryButton.SetBounds(restart.Right + gap, y, buttonWidth(entryButton, compact ? 38 : 50, 12), h);
                 right = w - pad;
-                placeRight(zoom, Px(compact ? 92 : 122));
                 int end = Px(compact ? 26 : 34);
+                placeRight(zoom, Math.Max(Px(compact ? 92 : 122), end * 2 + 2 + buttonWidth(reset, 0, 12)));
                 zoomOut.SetBounds(2, 2, end - 2, h - 4);
                 reset.SetBounds(end + 1, 2, zoom.Width - 2 * end - 2, h - 4);
                 zoomIn.SetBounds(zoom.Width - end, 2, end - 2, h - 4);
@@ -733,7 +772,7 @@ namespace AzurLaneL2D
                 int rateWidth = TextRenderer.MeasureText(rateButton.Text, rateButton.Font,
                     new Size(int.MaxValue, int.MaxValue), PreviewTheme.LabelFlags).Width;
                 placeRight(rateButton, Math.Max(Px(compact ? 86 : 102), rateWidth + Px(40)));
-                placeRight(status, Px(compact ? 81 : 93));
+                placeRight(status, Math.Max(Px(compact ? 88 : 104), status.RequiredWidth));
                 int start = entryButton.Right + gap;
                 position.SetBounds(start, Px(2), Math.Max(1, right - start), bottomHeight - Px(4));
                 toggles.Invalidate();
@@ -742,6 +781,7 @@ namespace AzurLaneL2D
             Resize += delegate { responsive(); if (playing) UpdatePacing(); };
             qualityButton.TextChanged += delegate { responsive(); };
             rateButton.TextChanged += delegate { responsive(); };
+            status.TextChanged += delegate { if (status.RequiredWidth > status.Width) responsive(); };
             PrepareLoading();
             clips.SelectedIndexChanged += delegate
             {
@@ -2097,7 +2137,7 @@ namespace AzurLaneL2D
             BindProfile();
         }
 
-        private InteractionProfile ReadProfile()
+        private InteractionProfile ReadProfile(PreviewModel model)
         {
             var defaults = InteractionProfile.Defaults(model, modelPath);
             if (!File.Exists(ProfilePath)) return defaults;
@@ -2128,7 +2168,7 @@ namespace AzurLaneL2D
         {
             if (model != null) return;
             SetLoadingChrome(false);
-            AttachLoadedModel(OpenModelSource());
+            AttachLoadedModel(PrepareModel(CancellationToken.None));
         }
 
         private void SetLoadingChrome(bool hidden)
@@ -2176,6 +2216,41 @@ namespace AzurLaneL2D
             return LoadingFadeCover.Freeze(this, surface.CaptureLoadingSnapshot, true);
         }
 
+        private sealed class PreparedModel
+        {
+            internal PreviewModel Source;
+            internal InteractionProfile Profile;
+            internal string Warning;
+            internal DateTime Revision;
+        }
+
+        // Keep the source private to the worker until the UI takes ownership.
+        private PreparedModel PrepareModel(CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            var prepared = new PreparedModel { Source = OpenModelSource() };
+            try
+            {
+                token.ThrowIfCancellationRequested();
+                prepared.Revision = LiveCatalog.Revision;
+                try { prepared.Profile = ReadProfile(prepared.Source); }
+                catch (Exception ex)
+                {
+                    prepared.Profile = InteractionProfile.Defaults(prepared.Source, modelPath);
+                    prepared.Warning = "触摸设置读取失败，使用默认区域。 " + ex.Message;
+                }
+                token.ThrowIfCancellationRequested();
+                var cubism = prepared.Source as CubismModel;
+                if (cubism != null) cubism.PrepareIdleIndex(prepared.Profile.States);
+                return prepared;
+            }
+            catch
+            {
+                prepared.Source.Dispose();
+                throw;
+            }
+        }
+
         internal async Task LoadModelAsync(CancellationToken token)
         {
             if (model != null) return;
@@ -2187,20 +2262,11 @@ namespace AzurLaneL2D
             try
             {
                 PrepareLoading();
-                PreviewModel created = await Task.Run(delegate {
-                    token.ThrowIfCancellationRequested();
-                    PreviewModel source = OpenModelSource();
-                    if (token.IsCancellationRequested || IsDisposed || Disposing)
-                    {
-                        source.Dispose();
-                        throw new OperationCanceledException(token);
-                    }
-                    return source;
-                }, token);
+                PreparedModel created = await Task.Run(() => PrepareModel(token), token);
                 // The form can close between decoding and resuming on the UI thread.
                 if (token.IsCancellationRequested || IsDisposed || Disposing)
                 {
-                    created.Dispose();
+                    created.Source.Dispose();
                     throw new OperationCanceledException(token);
                 }
                 try
@@ -2209,7 +2275,7 @@ namespace AzurLaneL2D
                     SetLoadingChrome(false);
                     previewLayout.Enabled = true;
                     loadingModel = false;
-                    PreviewModel ready = created;
+                    PreparedModel ready = created;
                     created = null; // AttachLoadedModel assumes ownership even if initialization fails.
                     AttachLoadedModel(ready);
                     surface.Render();
@@ -2218,7 +2284,7 @@ namespace AzurLaneL2D
                 }
                 catch
                 {
-                    if (created != null) created.Dispose();
+                    if (created != null) created.Source.Dispose();
                     if (loadingCover != null) loadingCover.Dispose();
                     throw;
                 }
@@ -2235,21 +2301,21 @@ namespace AzurLaneL2D
             }
         }
 
-        private void AttachLoadedModel(PreviewModel loadedModel)
+        private void AttachLoadedModel(PreparedModel prepared)
         {
-            model = loadedModel;
-            try { InitializePreview(); }
+            model = prepared.Source;
+            try { InitializePreview(prepared); }
             catch
             {
                 model = null;
                 surface.StopLoading();
                 surface.Dispose();
-                loadedModel.Dispose();
+                prepared.Source.Dispose();
                 throw;
             }
         }
 
-        private void InitializePreview()
+        private void InitializePreview(PreparedModel prepared)
         {
             surface.Initialize(model);
             entryButton.Enabled = InteractionProfile.Find(model, "login").Length > 0;
@@ -2261,13 +2327,9 @@ namespace AzurLaneL2D
             finally { programmatic = false; }
             SelectMotion();
             ResetInteraction();
-            linkedRevision=LiveCatalog.Revision;
-            try { profile = ReadProfile(); }
-            catch (Exception ex)
-            {
-                profile = InteractionProfile.Defaults(model, modelPath);
-                ShowNotice("触摸设置读取失败，使用默认区域。 " + ex.Message);
-            }
+            linkedRevision = prepared.Revision;
+            profile = prepared.Profile;
+            if (prepared.Warning != null) ShowNotice(prepared.Warning);
             binding = true;
             try { oath.Checked = VoiceSource.IsOathed(modelPath); }
             catch (Exception ex) { ShowNotice("无法读取誓约设置。 " + ex.Message); }
@@ -2279,7 +2341,6 @@ namespace AzurLaneL2D
             interactionEvents.Ensure(loaded, profile, true);
             if (loaded != null)
             {
-                loaded.PrepareIdleIndex(profile.States);
                 var entry=LiveCatalog.Get(loaded.Key);
                 if(entry!=null) surface.Tips=SkinTags.ReadTips(AppConfig.Load().GalleryData,entry.SkinId);
             }

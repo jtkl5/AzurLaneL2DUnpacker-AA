@@ -160,6 +160,7 @@ namespace AzurLaneL2D
         public string ExtractScope { get; set; }
         public bool ExtractFaces { get; set; }
         public bool OfflineLiveConfig { get; set; }
+        public bool SkipDataPrompt { get; set; }
         public bool LiveDetailEnhancement { get; set; }
         public bool ExperimentalAiTextures { get; set; }
         public bool ExperimentalImageSearch { get; set; }

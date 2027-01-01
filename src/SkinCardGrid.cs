@@ -397,7 +397,7 @@ namespace AzurLaneL2D
             base.Dispose(disposing);
         }
 
-        private int Px(int n) { return Math.Max(1, (int)Math.Round(n * DeviceDpi / 96.0)); }
+        private int Px(int n) { return Math.Max(1, PreviewTheme.Px(this, n)); }
         private int Step { get { return cardHeight + gap; } }
         private int First { get { return scroll.Value / Step * columns; } }
         private int End { get { return Math.Min(items.Count, ((scroll.Value + Height + Step - 1) / Step) * columns); } }

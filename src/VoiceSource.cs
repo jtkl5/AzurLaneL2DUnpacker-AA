@@ -19,10 +19,24 @@ namespace AzurLaneL2D
             public Dictionary<string, int> Delays { get; set; }
         }
 
-        private static readonly Lazy<Dictionary<string, Skin>> Skins =
-            new Lazy<Dictionary<string, Skin>>(ReadMap);
-        private static Lazy<Dictionary<string, Dictionary<string, object>>> Words =
-            new Lazy<Dictionary<string, Dictionary<string, object>>>(ReadWords);
+        private static readonly object TableGate = new object();
+        private static volatile Lazy<Dictionary<string, Skin>> Skins, ExtraSkins;
+        private static volatile Lazy<Dictionary<string, Dictionary<string, object>>> Words, ExtraWords;
+        private static volatile Lazy<Dictionary<string, Dictionary<string, string>>> OathLines;
+
+        static VoiceSource() { ReloadTables(); }
+
+        internal static void ReloadTables()
+        {
+            lock (TableGate)
+            {
+                Skins = new Lazy<Dictionary<string, Skin>>(ReadMap);
+                Words = new Lazy<Dictionary<string, Dictionary<string, object>>>(ReadWords);
+                ExtraSkins = new Lazy<Dictionary<string, Skin>>(() => Load<Skin>("voice-map-extra.json"));
+                ExtraWords = new Lazy<Dictionary<string, Dictionary<string, object>>>(() => Load<Dictionary<string, object>>("voice-lines-extra.json"));
+                OathLines = new Lazy<Dictionary<string, Dictionary<string, string>>>(() => Load<Dictionary<string, string>>("oath-lines.json"));
+            }
+        }
 
         private static Dictionary<string, T> Load<T>(string name)
         {
@@ -42,11 +56,6 @@ namespace AzurLaneL2D
             catch (UnauthorizedAccessException) { }
             return result;
         }
-
-        private static readonly Lazy<Dictionary<string, Skin>> ExtraSkins =
-            new Lazy<Dictionary<string, Skin>>(() => Load<Skin>("voice-map-extra.json"));
-        private static readonly Lazy<Dictionary<string, Dictionary<string, object>>> ExtraWords =
-            new Lazy<Dictionary<string, Dictionary<string, object>>>(() => Load<Dictionary<string, object>>("voice-lines-extra.json"));
 
         private static bool FindWords(int id, out Dictionary<string, object> row)
         {
@@ -173,7 +182,8 @@ namespace AzurLaneL2D
                 File.WriteAllText(temp, serializer.Serialize(entries));
                 if (File.Exists(path)) File.Replace(temp, path, null);
                 else File.Move(temp, path);
-                Words = new Lazy<Dictionary<string, Dictionary<string, object>>>(() => entries);
+                lock (TableGate)
+                    Words = new Lazy<Dictionary<string, Dictionary<string, object>>>(() => entries);
                 return entries.Count;
             }
             finally { if (File.Exists(temp)) File.Delete(temp); }
@@ -245,8 +255,6 @@ namespace AzurLaneL2D
         }
 
         private static readonly string OathFile = Path.Combine(AppPaths.BaseDir, "preview-oaths.txt");
-        private static readonly Lazy<Dictionary<string, Dictionary<string, string>>> OathLines =
-            new Lazy<Dictionary<string, Dictionary<string, string>>>(() => Load<Dictionary<string, string>>("oath-lines.json"));
 
         private static string OathKey(string modelPath)
         {

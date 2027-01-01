@@ -1027,6 +1027,12 @@ namespace AzurLaneL2D
             menu.Items.Add(_config.GalleryDark?"浅色主题":"深色主题",null,delegate { _config.GalleryDark=!_config.GalleryDark; ThemeGallery(); });
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add("检查资源并查找补全来源",null,delegate {CheckLibrary();});
+#if DATA_FETCHER
+            var fetch = menu.Items.Add("补齐中文名与语音互动表…", null, delegate { OpenDataFetcher(false); });
+            fetch.Enabled = DataFetcher.CanRunScript();
+            fetch.ToolTipText = fetch.Enabled ? "从 GitHub 拉取国服表并生成本地名称、互动与语音数据"
+                : @"缺少 scripts\fetch-data.ps1 或 tools\PaintingRuntime\python.exe，请检查安装文件";
+#endif
             menu.Items.Add(_config.CachePortraits?"停用查找页缩略图缓存":"启用查找页缩略图缓存",null,delegate {
                 SkinPortraitReader.Persistent=_config.CachePortraits=!_config.CachePortraits;
                 _lblStatus.Text=_config.CachePortraits?"查找页缓存 7 天，已解包缩略图长期保留":"已停用查找页缓存，已解包缩略图仍保留";
@@ -1159,7 +1165,7 @@ namespace AzurLaneL2D
                 if(full) ToggleFull();
                 _config.GalleryCollapsed=!_split.Panel2Collapsed;
                 _split.Panel2Collapsed=_config.GalleryCollapsed;
-                if(detailButton.Width > 60 * DeviceDpi / 96) detailButton.Text=_config.GalleryCollapsed ? "显示详情" : "收起详情";
+                if(detailButton.Width > PreviewTheme.Px(this, 60)) detailButton.Text=_config.GalleryCollapsed ? "显示详情" : "收起详情";
             };
             resetButton=UiTheme.MakeButton("重置",false,52,28);
             resetButton.Click+=delegate { ResetGallery(); };
@@ -1172,10 +1178,16 @@ namespace AzurLaneL2D
             searchTools.Controls.AddRange(new Control[]{order,filterButton,resetButton});
             viewTools.Controls.AddRange(new Control[]{toolsButton,viewButton,detailButton});
             row.Resize+=delegate {
-                bool narrow = row.ClientSize.Width < 540 * DeviceDpi / 96;
-                detailButton.Width = (narrow ? 52 : 82) * DeviceDpi / 96;
+                bool narrow = row.ClientSize.Width < PreviewTheme.Px(this, 540);
+                detailButton.Width = PreviewTheme.Px(this, narrow ? 52 : 82);
                 detailButton.Text = narrow ? "详情" : _split.Panel2Collapsed ? "显示详情" : "收起详情";
-                order.Width = Math.Max(68,Math.Min(108,row.ClientSize.Width * 96 / DeviceDpi - 332)) * DeviceDpi / 96;
+                int floor = Math.Max(TextRenderer.MeasureText("按资源名", order.Font, Size.Empty, TextFormatFlags.NoPadding).Width,
+                    TextRenderer.MeasureText("商店档期", order.Font, Size.Empty, TextFormatFlags.NoPadding).Width)
+                    + PreviewTheme.Px(order, 36);
+                int available = row.ClientSize.Width - viewTools.PreferredSize.Width - order.Margin.Horizontal
+                    - filterButton.Width - filterButton.Margin.Horizontal - resetButton.Width - resetButton.Margin.Horizontal;
+                order.Width = Math.Max(PreviewTheme.Px(order, 68),
+                    Math.Min(available, Math.Max(floor, PreviewTheme.Px(order, 108))));
             };
             foreach (var button in new[] { filterButton, resetButton, toolsButton, detailButton, viewButton })
                 button.Height = 30;

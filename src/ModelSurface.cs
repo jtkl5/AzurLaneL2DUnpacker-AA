@@ -111,7 +111,7 @@ namespace AzurLaneL2D
             var center=MarkerCenter(zone);
             var rule=Rule(zone);
             if(rule==null || !center.HasValue || pixels<=0) return center;
-            float unit=DeviceDpi/96f;
+            float unit=PreviewTheme.Dpi(this)/96f;
             return new PointF(center.Value.X+rule.X*unit/(model.Size.X*pixels),
                 center.Value.Y-rule.Y*unit/(model.Size.Y*pixels));
         }
@@ -406,7 +406,7 @@ namespace AzurLaneL2D
         {
             get
             {
-                float radius = 13f * DeviceDpi / 96f;
+                float radius = 13f * PreviewTheme.Dpi(this) / 96f;
                 if (!model.IsolatedFigure) return radius;
                 float pixels = Math.Min(Width / model.Size.X, Height / model.Size.Y) * zoom;
                 float factor = model is LayeredPainting ? .025f : .055f;
@@ -415,7 +415,7 @@ namespace AzurLaneL2D
         }
         // Add a small DPI-scaled margin for taps without enlarging the artwork
         // or the radius used to start a drag.
-        private float ClickRadius { get { return MarkerRadius + 3f * DeviceDpi / 96f; } }
+        private float ClickRadius { get { return MarkerRadius + 3f * PreviewTheme.Dpi(this) / 96f; } }
 
         private readonly Dictionary<TouchZone, PointF> markerPositions = new Dictionary<TouchZone, PointF>();
         private TouchZone[] activeZones = new TouchZone[0];
@@ -448,7 +448,7 @@ namespace AzurLaneL2D
             BackColor = PreviewTheme.StageLight;
             VisibleChanged += delegate {
                 if (!Visible) { UpdateHudFade(0); loadingTimer.Stop(); }
-                else if (loading && !ready && Application.MessageLoop) loadingTimer.Start();
+                else StartLoadingTimer();
             };
             hudFadeTimer.Tick += delegate {
                 float elapsed = (float)hudClock.Elapsed.TotalMilliseconds;
@@ -477,14 +477,28 @@ namespace AzurLaneL2D
             }
         }
 
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            StartLoadingTimer();
+        }
+
+        private void StartLoadingTimer()
+        {
+            if (loading && !ready && Visible && Application.MessageLoop && !IsDisposed && !Disposing && !loadingTimer.Enabled)
+                loadingTimer.Start();
+        }
+
         internal void BeginLoading(string title, string status)
         {
             LoadingTitle = title ?? "";
             LoadingStatus = string.IsNullOrEmpty(status) ? "正在载入模型与贴图…" : status;
-            if (loading) return;
-            loading = true;
-            loadingTick = 0;
-            if (!ready && Visible && Application.MessageLoop && !IsDisposed && !Disposing) loadingTimer.Start();
+            if (!loading)
+            {
+                loading = true;
+                loadingTick = 3; // Last beat of the opening frame.
+            }
+            StartLoadingTimer();
             Invalidate();
         }
 
@@ -584,7 +598,8 @@ namespace AzurLaneL2D
 
         protected override void OnHandleDestroyed(EventArgs e)
         {
-            StopLoading();
+            if (RecreatingHandle && loading) loadingTimer.Stop();
+            else StopLoading();
             ready = false;
             UpdateHudFade(0);
             framesReady = false;
@@ -799,11 +814,13 @@ namespace AzurLaneL2D
                 {
                     width = w;
                     height = h;
-                    glTexImage2D(Texture2D, 0, Rgba, w, h, 0, Rgba, UnsignedByte, null);
+                    glBindTexture(Texture2D, texture);
+                    glTexImage2D(Texture2D, 0, 0x8058, w, h, 0, Rgba, UnsignedByte, null); // GL_RGBA8
                     bind(Framebuffer, buffer);
                     attach(Framebuffer, ColorAttachment, Texture2D, texture, 0);
                     bool valid = status(Framebuffer) == Complete && glGetError() == 0;
                     bind(Framebuffer, 0);
+                    glBindTexture(Texture2D, 0);
                     if (!valid)
                     {
                         active(Texture0);
@@ -829,6 +846,8 @@ namespace AzurLaneL2D
             {
                 if (!Matches(mesh.Masks))
                 {
+                    // Never expose the color attachment to maskTex while writing coverage.
+                    EndMesh();
                     bind(Framebuffer, buffer);
                     glClearColor(0, 0, 0, 0);
                     glClear(ColorBuffer);
@@ -841,6 +860,7 @@ namespace AzurLaneL2D
                 // Modulate both premultiplied RGB and alpha, inverting only after union.
                 int coverage = (mesh.Flags & 8) == 0 ? SrcAlpha : OneMinusSrcAlpha;
                 active(Texture1);
+                glBindTexture(Texture2D, texture);
                 glTexEnvi(TexEnv, OperandRgb, coverage);
                 glTexEnvi(TexEnv, OperandAlpha, coverage);
                 glEnable(Texture2D);
@@ -851,6 +871,7 @@ namespace AzurLaneL2D
             {
                 active(Texture1);
                 glDisable(Texture2D);
+                glBindTexture(Texture2D, 0);
                 active(Texture0);
             }
         }
@@ -1411,7 +1432,7 @@ namespace AzurLaneL2D
             if(tipText!=label || bubbleSize.Width>Width)
             {
                 tipText=label;
-                int pad=Math.Max(6,8*DeviceDpi/96);
+                int pad=Math.Max(6,8*PreviewTheme.Dpi(this)/96);
                 using(var font=UiTheme.F(9,FontStyle.Bold))
                 {
                     Size text=TextRenderer.MeasureText(label,font);
@@ -1464,8 +1485,8 @@ namespace AzurLaneL2D
                 Rectangle rect = new Rectangle(0, 0, Width, Height);
                 LoadingArt.DrawStageBackdrop(bg, rect, dark);
                 int scale = 6;
-                int px = Math.Max(1, (int)Math.Round(DeviceDpi / 96.0));
-                int shift = Math.Min(rect.Height / 10, (int)Math.Round(18 * DeviceDpi / 96.0));
+                int px = Math.Max(1, (int)Math.Round(PreviewTheme.Dpi(this) / 96.0));
+                int shift = Math.Min(rect.Height / 10, (int)Math.Round(18 * PreviewTheme.Dpi(this) / 96.0));
                 Rectangle spriteBounds = new Rectangle(rect.X, rect.Y, rect.Width, Math.Max(1, rect.Height - shift * 2));
                 Rectangle drawn = LoadingArt.DrawPatchouli(bg, spriteBounds, loadingTick, scale);
                 DrawLoadingLabels(bg, drawn.Bottom + 14 * px, px, dark);

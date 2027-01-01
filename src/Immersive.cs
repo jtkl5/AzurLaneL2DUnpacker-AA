@@ -822,7 +822,7 @@ namespace AzurLaneL2D
             if (direct)
             {
                 hold=1750;
-                int width=(int)(398*host.DeviceDpi/96f),height=(int)(42*host.DeviceDpi/96f);
+                int width=PreviewTheme.Px(host,398),height=PreviewTheme.Px(host,42);
                 Bounds=new Rectangle(host.Left+(host.Width-width)/2,host.Top+host.Height/10,width,height);
                 BackColor = PreviewTheme.BarBg;
                 using (var path = PreviewTheme.RoundedRect(ClientRectangle, height/2)) Region = new Region(path);

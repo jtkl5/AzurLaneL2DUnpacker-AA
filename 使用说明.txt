@@ -2,7 +2,10 @@
 Windows x64 · .NET Framework 4.8
 
 使用可运行包
-将整个发行包解压到可写目录，双击 1.0.0.exe 即可启动，Spine 已内嵌。名称、互动和语音等附加表可用 scripts\fetch-data.ps1 补齐。
+将整个发行包解压到可写目录，双击 1.0.0.exe 即可启动，Spine 已内嵌。
+GitHub Release 完整可运行包已在 data\*.json 中备好舰船与皮肤中文名、Live2D 互动规则、语音映射与台词、WIKI 角色标签，解压后即可离线使用。皮肤分类索引已内嵌。
+源码构建或自定义更新时，可通过「工具 → 补齐中文名与语音互动表…」补齐缺表，关闭下载窗口后生效。也可在程序根目录运行 .\scripts\fetch-data.ps1 后重启。已有表会保留。
+标签来自碧蓝航线 WIKI 各页编者，一般内容适用 CC BY-NC-SA 3.0，游戏素材及另有声明的内容除外。
 缺少 tools\PreviewRuntime\Live2DCubismCore.dll 时，程序启动会先从该目录的 Live2DCubismCore.zip 提取 Windows x64 版，再依次查找该目录和程序目录中的 CubismSdkForNative-*.zip 等含 Cubism 的压缩包。仅使用可信且有权使用的 ZIP。程序保留原包，不覆盖已有 DLL，删除 DLL 后重启即可重新提取。
 
 从源码开始

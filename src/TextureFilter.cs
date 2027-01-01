@@ -264,7 +264,8 @@ void main() {
         else col=mix(col,avg,smoothstep(lo,hi,footprint));
     }
     if (maskMode != 0) {
-        float m = textureLod(maskTex,gl_TexCoord[1].xy,0.0).a;
+        vec2 maskUv = gl_FragCoord.xy / vec2(textureSize(maskTex, 0));
+        float m = textureLod(maskTex, maskUv, 0.0).a;
         col *= maskMode == 1 ? m : 1.0-m;
     }
     gl_FragColor = col * gl_Color;

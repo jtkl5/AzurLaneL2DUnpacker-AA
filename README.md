@@ -10,7 +10,11 @@
 
 将整个发行包解压到可写目录，双击 `1.0.0.exe`。Spine 已内嵌。启动时若缺少 `tools\PreviewRuntime\Live2DCubismCore.dll`，程序会优先从该目录的 `Live2DCubismCore.zip` 提取 Windows x64 DLL，再依次查找该目录和程序目录中的 `CubismSdkForNative-*.zip` 等含 Cubism 的压缩包。已有 DLL 不覆盖，原 ZIP 会保留，删除 DLL 后可重启恢复。只放入来源可信且有权使用的压缩包。
 
-发行包的 `data\` 目录默认只含 `data\README.md`。如需舰船和皮肤的中文名称、Live2D 互动规则及语音映射，请在发行包根目录打开 PowerShell，运行 `.\scripts\fetch-data.ps1`。下载完成后重启 `1.0.0.exe` 即可。发行包已内置皮肤分类索引，无需重新编译。
+GitHub Release 完整可运行包已在 `data\*.json` 中备好舰船与皮肤中文名、Live2D 互动规则、语音映射与台词、WIKI 角色标签，解压后即可离线使用。皮肤分类索引已内嵌。
+
+源码构建或自定义更新时，可通过「工具 → 补齐中文名与语音互动表…」补齐缺表，关闭下载窗口后生效。也可在程序根目录运行 `.\scripts\fetch-data.ps1` 后重启。已有表会保留。
+
+标签来自碧蓝航线 WIKI 各页编者，一般内容适用 CC BY-NC-SA 3.0，游戏素材及另有声明的内容除外。
 
 ## 从源码开始
 
@@ -40,7 +44,7 @@
 - `-OpenSource` 缺少 Spine 时自动定义 `NO_SPINE`。后补 DLL 需重编。即使已备好 DLL 也可用 `-OpenSource -NoSpine` 禁用 Spine 预览。
 - 不加开源开关的本地开发构建要求两种运行库和皮肤索引，默认内嵌 Spine。加载时优先使用外部 DLL，缺失时才使用内嵌资源。只使用可信来源的库。
 - 验证构建可用 `-TestOutput` 指定现有目录下的独立文件。`.\scripts\package-release.ps1` 按白名单导出 `dist/source-clean/`，通过检查后生成相邻的 `source-clean-SHA256SUMS.txt`。仅发布审核过的快照。
-- `.\scripts\package-release.ps1 -ReleaseBundle` 使用完整的本地工具、两种预览库和皮肤索引，在 `dist/` 生成 `release-bundle/`、`AzurLaneL2DUnpacker-AA-Release.zip` 和 SHA-256 清单。分发前请另行核对运行库、工具与内嵌数据的授权。
+- `.\scripts\package-release.ps1 -ReleaseBundle` 使用完整的本地工具、两种预览库和皮肤索引，在 `dist/` 生成 `release-bundle/`、`AzurLaneL2DUnpacker-AA-Release.zip` 和 SHA-256 清单。默认不带外部数据表。加 `-IncludeLocalData` 打包九张本地衍生表，加 `-IncludeWikiTags` 打包 WIKI 标签。分发前请另行核对运行库、工具与数据的授权。
 
 ## 许可与权利
 
