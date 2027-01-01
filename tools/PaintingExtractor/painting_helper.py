@@ -1,0 +1,533 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""Batch Spine and static-painting extractor used by AzurLaneL2DUnpacker.
+
+Reads the original Azur Lane AssetBundles directly (no pre-exported textures or
+meshes are needed) and reconstructs complete static skin illustrations.
+
+Machine-readable lines consumed by the C# host:
+  @@PAINT_PROGRESS@@\t<done>\t<total>\t<name>
+  @@PAINT_ERROR@@\t<name>\t<message>
+  @@PAINT_SUMMARY@@\t<total>\t<ok>\t<skipped>\t<failed>\t<faces_ok>\t<faces_failed>
+"""
+
+from __future__ import annotations
+
+import argparse
+import gc
+import os
+import tempfile
+import re
+import sys
+import traceback
+from pathlib import Path
+from typing import Dict, List, Optional, Tuple
+
+
+def emit(tag: str, *fields: object) -> None:
+    values = []
+    for value in fields:
+        text = str(value)
+        text = text.replace("\t", " ").replace("\r", " ").replace("\n", " ")
+        values.append(text)
+    print(tag + "\t" + "\t".join(values), flush=True)
+
+
+def human(message: str) -> None:
+    print("[Painting] " + message, flush=True)
+
+
+def safe_component(value: str) -> str:
+    cleaned = re.sub(r"[^0-9A-Za-z_\-]+", "_", value)
+    return cleaned or "face"
+
+
+def natural_key(value: str) -> Tuple[int, int, str]:
+    lower = value.lower()
+    if lower.isdigit():
+        return (0, int(lower), lower)
+    return (1, 0, lower)
+
+
+def get_face_cabs(az, root: Path) -> List[str]:
+    """Return the CAB names of paintingface bundles loaded for this prefab."""
+    import UnityPy
+
+    cabs: List[str] = []
+    for relative in az.files:
+        normalized = str(relative).replace("\\", "/")
+        if not normalized.lower().startswith("paintingface/"):
+            continue
+        path = root / normalized
+        try:
+            environment = UnityPy.load(path.as_posix())
+            for cab in environment.cabs:
+                cab = str(cab).lower()
+                if cab not in cabs:
+                    cabs.append(cab)
+        except Exception:
+            continue
+    return cabs
+
+
+def fix_face_map(az, root: Path) -> None:
+    """Work around azurpaint's face discovery on newer UnityPy builds.
+
+    azurpaint 1.0.6 compares the Sprite's CAB name with the bundle file name,
+    which fails on the current UnityPy.  The sprites are present in the loaded
+    environment, so rebuild the expression -> path id map from their CABs.
+    """
+    if len(az.face_list):
+        return
+
+    cabs = set(get_face_cabs(az, root))
+    if not cabs:
+        return
+
+    face: Dict[str, int] = {}
+    try:
+        objects = list(az.reader.environment.objects)
+    except Exception:
+        objects = []
+
+    for obj in objects:
+        try:
+            if obj.type.name != "Sprite":
+                continue
+            if str(obj.assets_file.name).lower() not in cabs:
+                continue
+            name = obj.peek_name()
+            if not name:
+                continue
+            face[name] = obj.path_id
+        except Exception:
+            continue
+
+    if face:
+        az.reader.face = {key: face[key] for key in sorted(face.keys(), key=natural_key)}
+
+
+def asset_name(path: Path) -> str:
+    return path.stem if path.suffix.lower() in {".ys", ".ab", ".bundle", ".unity3d"} else path.name
+
+
+def is_asmr(name: str) -> bool:
+    return bool(re.search(r"(?:^|_)asmr(?:[bmt]\d*)?(?:$|[_.-])", name, re.I))
+
+
+def list_candidates(painting_dir: Path, names: Optional[List[str]], limit: Optional[int]) -> List[Path]:
+    wanted = {asset_name(Path(name)).casefold().removesuffix("_tex") for name in names} if names else None
+    candidates = []
+    for entry in sorted(painting_dir.iterdir(), key=lambda p: p.name.casefold()):
+        name = asset_name(entry).casefold()
+        if is_asmr(name) or name.endswith("_tex") or entry.suffix.lower() in {".meta", ".manifest", ".ress", ".json", ".log", ".txt", ".png"}:
+            continue
+        if not entry.is_file() or entry.name.startswith(".") or (wanted is not None and name not in wanted):
+            continue
+        candidates.append(entry)
+        if limit and len(candidates) >= limit:
+            break
+    return candidates
+
+
+def complete_png(path: Path) -> bool:
+    try:
+        with path.open("rb") as source:
+            if source.read(8) != b"\x89PNG\r\n\x1a\n":
+                return False
+            source.seek(-12, os.SEEK_END)
+            return source.read() == b"\0\0\0\0IEND\xaeB\x60\x82"
+    except OSError:
+        return False
+
+
+def save_png(image, path: Path) -> None:
+    if image is None or image.getbbox() is None:
+        raise ValueError("立绘为空，请检查贴图和依赖包")
+    with tempfile.NamedTemporaryFile(dir=path.parent, suffix=".part", delete=False) as handle:
+        temp = Path(handle.name)
+    try:
+        image.save(temp, format="PNG")
+        os.replace(temp, path)
+    finally:
+        temp.unlink(missing_ok=True)
+
+
+def safe_file(name: str) -> str:
+    name = name.replace("\\", "/").split("/")[-1]
+    name = re.sub(r'[<>:"|?*\x00-\x1f]', "_", name).strip(" .")
+    if not name or Path(name).is_reserved():
+        raise ValueError("非法资源名称")
+    return name
+
+
+def spine_text(name: str, data: bytes) -> tuple[str, str] | None:
+    """Use content for Unity TextAssets whose importer stripped the extension."""
+    lower = name.casefold()
+    if lower.endswith((".bytes", ".dat", ".txt")):
+        name = Path(name).stem
+        lower = name.casefold()
+    if lower.endswith(".skel"):
+        return name[:-5], ".skel"
+    head = data[:8192].decode("utf-8-sig", errors="replace").lstrip()
+    if lower.endswith(".atlas") or re.search(r"(?im)^.+\.png\s*\n(?:size|format|filter):", head):
+        return re.sub(r"(?i)\.atlas$", "", name), ".atlas"
+    if head.startswith("{") and '"bones"' in head:
+        return re.sub(r"(?i)\.json$", "", name), ".json"
+    if re.search(rb"\d\.\d+\.\d+", data[:100]) and b"\0" in data[:256]:
+        return name, ".skel"
+    return None
+
+
+def spine_key(path: Path) -> str:
+    return re.sub(r"(?i)(?:_skeletondata\.asset)?_res$", "", asset_name(path))
+
+
+def spine_jobs(source: Path):
+    """Group prefabs and resource bundles by directory, even with mixed extensions."""
+    single = source.is_file()
+    entries = source.parent.iterdir() if single else source.rglob("*")
+    bundles = {}
+    for path in sorted(entries):
+        if not path.is_file() or path.name.startswith("."):
+            continue
+        if path.suffix.lower() in {".meta", ".manifest", ".json", ".png", ".txt", ".ress"}:
+            continue
+        bundles.setdefault((path.parent, asset_name(path).casefold()), path)
+
+    for path in [source] if single else bundles.values():
+        name = asset_name(path).casefold()
+        key = spine_key(path).casefold()
+        if is_asmr(key):
+            continue
+        if not single and (name.endswith(("_tex", "_atlas")) or
+                           (key != name and (path.parent, key) in bundles)):
+            continue
+        deps = []
+        for suffix in ("_tex", "_atlas", "_res", "_skeletondata.asset_res"):
+            dep = bundles.get((path.parent, key + suffix))
+            if dep is None and suffix == "_res" and key.endswith("_hx"):
+                dep = bundles.get((path.parent, key[:-3] + suffix))
+            if dep and dep != path:
+                deps.append(dep)
+        yield path, deps
+
+
+def export_spine(source: Path, target: Path, skip_existing: bool, dependencies) -> bool:
+    import UnityPy
+
+    env = UnityPy.load(source.as_posix())
+    for dep in dependencies:
+        env.load_file(dep.as_posix())
+
+    texts = {}
+    textures = {}
+    skeletons = {}
+    atlases = {}
+    for obj in env.objects:
+        if obj.type.name == "Texture2D":
+            name = safe_file(obj.peek_name())
+            filename = name if name.lower().endswith(".png") else name + ".png"
+            key = filename.casefold()
+            if key in textures and textures[key].path_id != obj.path_id:
+                raise ValueError("同一包内出现重名贴图 " + filename)
+            textures[key] = obj
+        elif obj.type.name == "TextAsset":
+            asset = obj.parse_as_object()
+            data = asset.m_Script
+            if isinstance(data, str):
+                data = data.encode("utf-8", "surrogateescape")
+            spec = spine_text(safe_file(asset.m_Name), data)
+            if spec is None or not data:
+                continue
+            base, extension = spec
+            filename = safe_file(base + extension)
+            if extension == ".atlas":
+                pages = re.findall(r"(?im)^[ \t]*([^\r\n]+?\.png)[ \t]*\r?$", data.decode("utf-8-sig"))
+                if not pages:
+                    raise ValueError("图集中没有找到 PNG 贴图引用 " + filename)
+                for page in pages:
+                    if page != safe_file(page):
+                        raise ValueError("图集贴图名称无效 " + page)
+                atlases[base.casefold()] = (filename, pages)
+            else:
+                skeletons.setdefault(base.casefold(), []).append(filename)
+            if filename in texts and texts[filename] != data:
+                raise ValueError("同一包内出现重名骨架或图集 " + filename)
+            texts[filename] = data
+
+    if not skeletons:
+        raise ValueError("包内未找到 Spine 骨架，请检查同目录的 " + spine_key(source) + "_res 资源包")
+    if not atlases:
+        raise ValueError("缺少 Spine 图集描述 .atlas")
+
+    changed = False
+    key = spine_key(source).casefold()
+    # Shared resource bundles can hold a regular and an _hx variant or several layers.
+    regular = key.removesuffix("_hx")
+    if key == asset_name(source).casefold() and skeletons.keys() == {regular, regular + "_hx"}:
+        skeletons = {key: skeletons[key]}
+    for base, filenames in skeletons.items():
+        atlas = atlases.get(base)
+        if atlas is None and len(atlases) == 1:
+            atlas = next(iter(atlases.values()))
+        if atlas is None:
+            raise ValueError("找不到骨架对应的图集 " + base)
+        atlas_name, pages = atlas
+        model_texts = {name: texts[name] for name in [atlas_name, *filenames]}
+        folder = target if len(skeletons) == 1 else target / safe_file(base)
+        if save_spine(folder, model_texts, pages, textures, skip_existing):
+            changed = True
+    return changed
+
+
+def save_spine(target: Path, texts: dict, pages: list, textures: dict, skip_existing: bool) -> bool:
+    atlas_pages = {page.casefold(): page for page in pages}
+    missing = atlas_pages.keys() - textures.keys()
+    if len(missing) == 1 and len(textures) == len(atlas_pages) == 1:
+        textures = {next(iter(missing)): next(iter(textures.values()))}
+    elif missing:
+        raise ValueError("图集缺少贴图 " + ", ".join(sorted(missing)))
+
+    target.mkdir(parents=True, exist_ok=True)
+    changed = False
+    for key, name in atlas_pages.items():
+        path = target / name
+        if skip_existing and complete_png(path):
+            continue
+        save_png(textures[key].parse_as_object().image, path)
+        changed = True
+
+    # Commit the skeleton last, so an interrupted run can be resumed.
+    for filename in sorted(texts, key=lambda key: not key.endswith(".atlas")):
+        path = target / filename
+        if skip_existing and path.is_file() and path.stat().st_size:
+            if path.read_bytes() != texts[filename]:
+                raise ValueError("已有文件与资源内容不同，请勾选覆盖已有 " + filename)
+            continue
+        with tempfile.NamedTemporaryFile(dir=target, suffix=".part", delete=False) as handle:
+            temp = Path(handle.name)
+            handle.write(texts[filename])
+        try:
+            os.replace(temp, path)
+        finally:
+            temp.unlink(missing_ok=True)
+        changed = True
+    return changed
+
+
+def run_spine(source: Path, output: Path, skip_existing: bool) -> int:
+    files = list(spine_jobs(source))
+    ok = skipped = failed = 0
+    for index, (path, dependencies) in enumerate(files, 1):
+        emit("@@PAINT_PROGRESS@@", index, len(files), path.name)
+        try:
+            relative = path.relative_to(source).parent if source.is_dir() else Path()
+            target = output / relative / safe_file(spine_key(path))
+            if export_spine(path, target, skip_existing, dependencies):
+                ok += 1
+            else:
+                skipped += 1
+        except Exception as exc:
+            failed += 1
+            emit("@@PAINT_ERROR@@", path.name, str(exc))
+        finally:
+            if index % 4 == 0:
+                gc.collect()
+    emit("@@PAINT_SUMMARY@@", len(files), ok, skipped, failed, 0, 0)
+    return 0
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Reconstruct Azur Lane static paintings from AssetBundles")
+    parser.add_argument("--root", required=True, help="AssetBundles root (contains painting/)")
+    parser.add_argument("--spine", help="Spine bundle or directory")
+    parser.add_argument("--painting", help="painting directory; defaults to <root>/painting")
+    parser.add_argument("--output", required=True, help="output directory")
+    parser.add_argument("--faces", action="store_true", help="also extract expression variants")
+    parser.add_argument("--names", help="comma-separated prefab file names; default is all")
+    parser.add_argument("--limit", type=int, default=0, help="stop after this many candidates (debug)")
+    parser.add_argument("--skip-existing", action="store_true", help="do not overwrite existing PNGs")
+    return parser.parse_args()
+
+
+def main() -> int:
+    args = parse_args()
+    root = Path(args.root).expanduser().resolve()
+    painting_dir = Path(args.painting).expanduser().resolve() if args.painting else (root / "painting")
+    output_dir = Path(args.output).expanduser().resolve()
+
+    if not root.is_dir():
+        human("AssetBundles root does not exist: %s" % root)
+        return 2
+    if not args.spine and not painting_dir.is_dir():
+        human("painting directory does not exist: %s" % painting_dir)
+        return 2
+
+    try:
+        output_dir.mkdir(parents=True, exist_ok=True)
+    except Exception as exc:
+        human("cannot create output directory: %s" % exc)
+        return 2
+
+    import warnings
+    import UnityPy
+    from UnityPy.exceptions import UnityVersionFallbackWarning
+
+    warnings.filterwarnings("ignore", category=UnityVersionFallbackWarning)
+    # Some UnityFS headers say 0.0.0. Embedded serialized files still use their own version.
+    UnityPy.config.FALLBACK_UNITY_VERSION = "2022.3.62f3"
+    if args.spine:
+        return run_spine(Path(args.spine).resolve(), output_dir, args.skip_existing)
+
+    names = args.names.split(",") if args.names else None
+    limit = args.limit if args.limit and args.limit > 0 else None
+
+    try:
+        candidates = list_candidates(painting_dir, names, limit)
+    except Exception as exc:
+        human(str(exc))
+        return 2
+
+    total = len(candidates)
+    if total == 0:
+        human("no painting prefabs found in %s" % painting_dir)
+        emit("@@PAINT_SUMMARY@@", 0, 0, 0, 0, 0, 0)
+        return 0
+
+    try:
+        from azurpaint import Azurpaint
+        from azurpaint.exception import PrefabNotFound
+    except Exception as exc:
+        human("cannot import azurpaint: %s" % exc)
+        return 2
+
+    human("找到 %d 个立绘候选包" % total)
+
+    ok = 0
+    skipped = 0
+    failed = 0
+    faces_ok = 0
+    faces_failed = 0
+    failures: List[str] = []
+    ignored = 0
+    wanted_single = bool(names)
+
+    for index, candidate in enumerate(candidates, start=1):
+        display_name = asset_name(candidate)
+        emit("@@PAINT_PROGRESS@@", index, total, display_name)
+
+        base_path = output_dir / (display_name + ".png")
+
+        # A fast path for re-runs that only need the default illustration.
+        if args.skip_existing and not args.faces and complete_png(base_path):
+            skipped += 1
+            continue
+
+        try:
+            relative = candidate.relative_to(root).as_posix()
+        except Exception:
+            relative = "%s/%s" % (painting_dir.name, candidate.name)
+
+        az = None
+        try:
+            az = Azurpaint(root, relative)
+            az.load_dependencies(force_face_load=bool(args.faces))
+            # A .ys prefab can reference a face bundle without the extension.
+            if not any(f.lower().startswith("paintingface/") for f in az.files):
+                for filename in (display_name, display_name + ".ys"):
+                    face = root / "paintingface" / filename
+                    if face.is_file():
+                        az.reader.load(face, is_face=True)
+                        break
+            if args.faces:
+                fix_face_map(az, root)
+
+            wrote_any = False
+
+            if not (args.skip_existing and complete_png(base_path)):
+                with az.create(trim=True, downscale=False) as image:
+                    save_png(image, base_path)
+                wrote_any = True
+
+            if args.faces:
+                for expression in list(az.face_list):
+                    if expression == "0":
+                        continue
+                    face_path = output_dir / (
+                        "%s_face_%s.png" % (display_name, safe_component(expression))
+                    )
+                    if args.skip_existing and complete_png(face_path):
+                        continue
+                    try:
+                        if not az.change_face(expression):
+                            raise RuntimeError("expression not found: %s" % expression)
+                        with az.create(trim=True, downscale=False) as face_image:
+                            save_png(face_image, face_path)
+                        faces_ok += 1
+                        wrote_any = True
+                    except Exception as exc:
+                        faces_failed += 1
+                        message = "%s: %s" % (type(exc).__name__, exc)
+                        emit("@@PAINT_ERROR@@", display_name + " face " + expression, message)
+                        failures.append(
+                            "%s face %s\n%s" % (display_name, expression, traceback.format_exc())
+                        )
+
+            if wrote_any:
+                ok += 1
+            else:
+                skipped += 1
+        except PrefabNotFound:
+            if wanted_single or not candidate.stat().st_size:
+                failed += 1
+                emit("@@PAINT_ERROR@@", display_name, "无法读取立绘预制体")
+                failures.append(display_name + "\n" + traceback.format_exc())
+            else:
+                ignored += 1
+        except Exception as exc:
+            failed += 1
+            message = "%s: %s" % (type(exc).__name__, exc)
+            emit("@@PAINT_ERROR@@", display_name, message)
+            failures.append("%s\n%s" % (display_name, traceback.format_exc()))
+        finally:
+            del az
+            if index % 5 == 0:
+                gc.collect()
+
+    if ignored:
+        human("跳过 %d 个非立绘依赖包" % ignored)
+    emit("@@PAINT_SUMMARY@@", total - ignored, ok, skipped, failed, faces_ok, faces_failed)
+
+    try:
+        error_log = output_dir / "painting-errors.log"
+        if failures:
+            error_log.write_text(
+                "Azur Lane static painting extraction errors\n\n" + "\n\n".join(failures) + "\n",
+                encoding="utf-8",
+                errors="replace",
+            )
+        elif error_log.exists():
+            try:
+                error_log.unlink()
+            except Exception:
+                pass
+    except Exception:
+        pass
+
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+        sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
+    try:
+        sys.exit(main())
+    except SystemExit:
+        raise
+    except Exception:
+        traceback.print_exc()
+        sys.exit(2)

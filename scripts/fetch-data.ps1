@@ -1,0 +1,107 @@
+﻿param(
+    [switch]$CheckOnly,
+    [switch]$IncludeWikiTags,
+    [string]$LocalCN,
+    [ValidatePattern('^[a-fA-F0-9]{40}$')][string]$Revision = 'a815b9ff6b714d11167ebccb52ff0c3d69c365f0',
+    [string]$Python
+)
+$ErrorActionPreference = 'Stop'
+$root = Split-Path $PSScriptRoot -Parent
+$data = Join-Path $root 'data'
+$extract = Join-Path $root 'tools\PaintingExtractor'
+if (!$Python) { $Python = "$root\tools\PaintingRuntime\python.exe" }
+$files = @('skin-catalog.json','live-catalog.json','names.json','voice-map.json','ship_skin_words.json',
+    'voice-map-extra.json','voice-lines-extra.json','oath-lines.json')
+if ($IncludeWikiTags) { '可选来源：碧蓝航线 WIKI https://wiki.biligame.com/blhx/首页 · 各页编者 · CC BY-NC-SA 3.0（另有声明和游戏素材除外）。仅在本机生成。' }
+if ($CheckOnly) {
+    foreach ($path in @($Python) + (($files + 'wiki-tags.json') | ForEach-Object { Join-Path $data $_ })) {
+        $state = if (Test-Path -LiteralPath $path -PathType Leaf) { 'OK' } else { 'MISSING' }
+        "[$state] $path"
+    }
+    return
+}
+if (!(Test-Path -LiteralPath $Python -PathType Leaf)) { throw '请先运行 scripts\setup-tools.ps1，或用 -Python 指定 Python 3.12 可执行文件。' }
+function Invoke-Generator {
+    & $Python -B -X utf8 @args
+    if ($LASTEXITCODE) { throw "生成失败：$($args[0])" }
+}
+$ProgressPreference = 'SilentlyContinue'
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+$work = Join-Path $root ('scratch\fetch-' + [Guid]::NewGuid().ToString('N'))
+$stage = Join-Path $work 'generated'
+$baseline = Join-Path $work 'baseline'
+$voice = Join-Path $work 'voice'
+try {
+    foreach ($dir in $stage,$baseline,$voice,$data) { [IO.Directory]::CreateDirectory($dir) | Out-Null }
+    if ($LocalCN) { $cn = (Resolve-Path -LiteralPath $LocalCN).Path }
+    else { $cn = Join-Path $work 'CN' }
+    $tables = @('sharecfgdata/ship_skin_template','sharecfgdata/ship_data_statistics','sharecfgdata/shop_template',
+        'sharecfgdata/ship_skin_words','sharecfg/ship_l2d','sharecfg/ship_l2d_tips','sharecfg/ship_skin_words_extra')
+    foreach ($table in $tables) {
+        $path = Join-Path $cn "$table.lua"
+        if (!$LocalCN) {
+            [IO.Directory]::CreateDirectory((Split-Path $path -Parent)) | Out-Null
+            $url = "https://raw.githubusercontent.com/AzurLaneTools/AzurLaneLuaScripts/$Revision/CN/$table.lua"
+            Write-Output $url
+            Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $path -TimeoutSec 120
+        }
+        if (!(Test-Path -LiteralPath $path -PathType Leaf)) { throw "缺少 $path" }
+        if ($table -match '/ship_skin_(template|words|words_extra)$') {
+            Copy-Item -LiteralPath $path -Destination $voice
+        }
+    }
+    Invoke-Generator "$extract\live_catalog.py" "$stage\live-catalog.json" $cn --baseline "$data\live-catalog.json"
+    Invoke-Generator "$extract\skin_catalog.py" $cn "$stage\skin-catalog.json"
+    # voice_tables compares against two base dictionaries. A first installation
+    # has no base, so promote the full generated dictionaries to base tables.
+    $pairs = @{'voice-map.json'='voice-map-extra.json'; 'ship_skin_words.json'='voice-lines-extra.json'}
+    foreach ($file in $pairs.Keys) {
+        if (Test-Path -LiteralPath "$data\$file") { Copy-Item -LiteralPath "$data\$file" -Destination $baseline }
+        else { [IO.File]::WriteAllText("$baseline\$file",'{}') }
+    }
+    Invoke-Generator "$extract\voice_tables.py" $voice $baseline $stage
+    foreach ($file in $pairs.Keys) {
+        if (!(Test-Path -LiteralPath "$data\$file")) {
+            $extra = Join-Path $stage $pairs[$file]
+            [IO.File]::Move($extra,"$stage\$file")
+            [IO.File]::WriteAllText($extra,'{}')
+        }
+    }
+    if (!(Test-Path -LiteralPath "$data\names.json")) {
+        $names = @'
+import sys, json
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from skin_catalog import table
+skins = table(Path(sys.argv[2]), 'ship_skin_template')
+names = {s['painting'].lower(): s['name'] for s in skins.values() if s.get('painting') and s.get('name')}
+Path(sys.argv[3]).write_text(json.dumps(names, ensure_ascii=False, sort_keys=True), encoding='utf-8')
+'@
+        $names | & $Python -B -X utf8 - $extract $cn "$stage\names.json"
+        if ($LASTEXITCODE) { throw '名称表生成失败' }
+    }
+    # Never replace local imports or hand-maintained data.
+    foreach ($file in $files) {
+        if (Test-Path -LiteralPath "$data\$file") { "保留已有 data\$file"; continue }
+        [IO.File]::Move("$stage\$file","$data\$file")
+        "已生成 data\$file"
+    }
+    if ($IncludeWikiTags -and !(Test-Path -LiteralPath "$data\wiki-tags.json")) {
+        Invoke-Generator "$root\tools\WikiTags\fetch_wiki_tags.py" --cn $cn --out "$data\wiki-tags.json" --delay 3
+    }
+    if (Test-Path -LiteralPath "$root\build.ps1" -PathType Leaf) {
+        '请重新编译以嵌入本地皮肤索引。'
+    } else {
+        '本地名称、互动与语音表已写入 data\，重启 1.0.0.exe 即可生效（发行包已内置皮肤分类索引，无需重新编译）。'
+    }
+} finally {
+    if ($work.StartsWith($root + '\scratch\fetch-') -and (Test-Path -LiteralPath $work)) {
+        Remove-Item -LiteralPath $work -Recurse -Force
+    }
+    $scratch = Join-Path $root 'scratch'
+    if ((Test-Path -LiteralPath $scratch -PathType Container) -and
+        !((Get-Item -Force -LiteralPath $scratch).Attributes -band [IO.FileAttributes]::ReparsePoint) -and
+        !(Get-ChildItem -LiteralPath $scratch -Force | Select-Object -First 1)) {
+        [IO.Directory]::Delete($scratch, $false)
+    }
+}

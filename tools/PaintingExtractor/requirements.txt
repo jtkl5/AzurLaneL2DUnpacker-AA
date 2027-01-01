@@ -1,0 +1,15 @@
+# CPython 3.12 x64. Install with --no-deps as in scripts/setup-tools.ps1.
+# Use the tested UnityPy patch level instead of azurpaint's exact 1.25.0 pin.
+# Voice is handled by vgmstream, not UnityPy AudioClip export.
+UnityPy==1.25.4
+azurpaint==1.0.6
+Pillow==13.0.0
+astc-encoder-py==0.1.12
+etcpak==0.9.15
+texture2ddecoder==1.0.6
+lz4==4.4.5
+brotli==1.2.1
+attrs==26.1.0
+fsspec==2026.9.0
+archspec==0.2.9
+tpk_ar==0.2.4
