@@ -104,13 +104,14 @@ namespace AzurLaneL2D
             bool done = false;
             using (var stop = new CancellationTokenSource())
             using (var dialog = new Form { Text = "生成 " + scale + "× AI 贴图", StartPosition = FormStartPosition.CenterParent,
-                ClientSize = new Size(440, 120), FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false,
+                AutoScaleMode = AutoScaleMode.None, FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false,
                 MinimizeBox = false, Font = Font, BackColor = UiTheme.Card })
             {
-                var info = new Label { Text = "正在检查贴图…", Dock = DockStyle.Top, Height = 60,
+                UiTheme.FitWindow(dialog, 440, 120, 440, 120, false);
+                var info = new Label { Text = "正在检查贴图…", Dock = DockStyle.Top, Height = PreviewTheme.Px(dialog, 60),
                     TextAlign = ContentAlignment.MiddleCenter, AutoEllipsis = true };
                 var cancel = UiTheme.MakeButton("取消", false, 90, 30);
-                cancel.Location = new Point(175, 72);
+                cancel.Location = new Point((PreviewTheme.Px(dialog, 440) - cancel.Width) / 2, PreviewTheme.Px(dialog, 72));
                 dialog.Controls.AddRange(new Control[] { info, cancel });
                 cancel.Click += delegate { dialog.Close(); };
                 dialog.FormClosing += delegate(object sender, FormClosingEventArgs e) {

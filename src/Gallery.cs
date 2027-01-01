@@ -521,18 +521,27 @@ namespace AzurLaneL2D
 
         private void Arrange()
         {
+            AutoScrollPosition = Point.Empty;
             int w = Parent.ClientSize.Width, pad = Dip(10), gap = Dip(6);
-            targetHeight = Math.Max(Dip(204), Math.Min(Dip(304), Parent.ClientSize.Height - Dip(110)));
+            int height = Parent.ClientSize.Height;
+            targetHeight = Math.Max(0, Math.Min(height - Dip(64),
+                Math.Max(Dip(204), Math.Min(Dip(304), height - Dip(110)))));
+            // Allow the footer to be reached even when both manual input and the log are open.
+            int contentHeight = Math.Max(Dip(204), targetHeight);
+            AutoScrollMinSize = new Size(0, contentHeight > targetHeight ? contentHeight : 0);
+            AutoScroll = contentHeight > targetHeight;
+            if (contentHeight > targetHeight) w -= SystemInformation.VerticalScrollBarWidth;
             int span = w - 2 * pad;
             title.SetBounds(pad, Dip(6), TextRenderer.MeasureText(title.Text, title.Font).Width + Dip(4), Dip(28));
-            clear.SetBounds(w - pad - Dip(80), Dip(6), Dip(80), Dip(28));
+            int clearWidth = Math.Max(Dip(80), PreviewTheme.TextWidth(clear, clear.Text) + Dip(24));
+            clear.SetBounds(w - pad - clearWidth, Dip(6), clearWidth, Dip(28));
             int cell = (span + gap) / 3;
             for (int i = 0; i < 3; i++)
                 tabs[i].SetBounds(pad + i * cell, Dip(40), cell - gap, Dip(29));
             field.SetBounds(pad, Dip(76), span, Dip(30));
-            footer.SetBounds(0, targetHeight - Dip(39), w, Dip(39));
-            int resetWidth = TextRenderer.MeasureText(reset.Text, reset.Font).Width + Dip(12);
-            int chooseWidth = TextRenderer.MeasureText(chooseData.Text, chooseData.Font).Width + Dip(12);
+            footer.SetBounds(0, contentHeight - Dip(39), w, Dip(39));
+            int resetWidth = PreviewTheme.TextWidth(reset, reset.Text) + Dip(24);
+            int chooseWidth = PreviewTheme.TextWidth(chooseData, chooseData.Text) + Dip(24);
             reset.SetBounds(w - pad - resetWidth, Dip(6), resetWidth, Dip(27));
             chooseData.SetBounds(reset.Left - gap - chooseWidth, Dip(6), chooseWidth, Dip(27));
             source.SetBounds(pad, 0, chooseData.Left - pad, footer.Height);
@@ -557,7 +566,7 @@ namespace AzurLaneL2D
 
         private ThemedButton Make(string text, bool pill, Action click)
         {
-            var button = (ThemedButton)UiTheme.MakeButton(text, false, 80, Dip(30));
+            var button = (ThemedButton)UiTheme.MakeButton(text, false, 80, 30);
             button.Pill = pill;
             button.Click += delegate { click(); };
             return button;
@@ -626,7 +635,7 @@ namespace AzurLaneL2D
     public sealed partial class MainForm
     {
         readonly HashSet<SkinChoice> highlight = new HashSet<SkinChoice>();
-        readonly LightComboBox order = new LightComboBox { DropDownStyle=ComboBoxStyle.DropDownList, Width=102 };
+        readonly LightComboBox order = new LightComboBox { DropDownStyle=ComboBoxStyle.DropDownList };
         SkinCardGrid gallery;
         SkinTags tags = new SkinTags();
         string[] filters = {"","",""};
@@ -655,6 +664,7 @@ namespace AzurLaneL2D
         FormWindowState oldState;
         Rectangle oldBounds;
         float headerHeight, inputHeight, statusHeight;
+        Size normalScrollSize;
         int savedSplitterDistance;
         string restorePath, restoreTop;
         readonly CancellationTokenSource galleryCancel = new CancellationTokenSource();
@@ -706,24 +716,39 @@ namespace AzurLaneL2D
             if (_config.Recent.Count>100) _config.Recent.RemoveRange(100,_config.Recent.Count-100);
             if (order.SelectedIndex==4) PopulateModelList();
         }
-        readonly Button batchButton = UiTheme.MakeButton("多选", false, 64, 28);
         readonly Button allButton = UiTheme.MakeButton("全选", false, 76, 28);
         readonly Label galleryHint = new Label { Dock = DockStyle.Fill, AutoEllipsis = true,
             TextAlign = ContentAlignment.MiddleLeft, ForeColor = UiTheme.Muted,
             Font = UiTheme.F(8.5f, FontStyle.Regular), Margin = Padding.Empty };
         ModelInfo batchAnchor;
-        private bool _directBatchAuto;
 
         void SetBatch(bool enabled)
         {
-            _directBatchAuto = false;
             gallery.Batch = enabled ? new HashSet<ModelInfo>() : null;
             gallery.AccessibleName = enabled ? "皮肤库多选，空格勾选，Ctrl+A 全选当前结果，Delete 删除所选" :
                 "皮肤库，单击选中，双击预览，星标收藏";
             batchAnchor = null;
-            UpdateButtonsState();
-            _lvModels.Invalidate();
+            // A new set is populated by MarkExport or ToggleAll before painting.
+            if (!enabled)
+            {
+                if (!_updatingList && _lvModels.SelectedItems.Count == 1 && _lvModels.SelectedItems[0].Tag != _selectedModel)
+                    LvModels_SelectedIndexChanged(_lvModels, EventArgs.Empty);
+                UpdateBatchButtons();
+                gallery.Invalidate();
+                _lvModels.Invalidate();
+            }
+        }
+
+        void RefreshChecks()
+        {
+            var batch = gallery.Batch;
+            if (batch != null && batch.Count == 0) { SetBatch(false); return; }
+            if (batch != null && batch.Count == 1 && !batch.Contains(_selectedModel))
+                SelectCard(batch.First(), false);
+            else
+                UpdateBatchButtons();
             gallery.Invalidate();
+            _lvModels.Invalidate();
         }
 
         void UpdateBatchButtons()
@@ -732,8 +757,6 @@ namespace AzurLaneL2D
             var batch = gallery.Batch;
             int total = _lvModels.Items.Count;
             bool ready = !_busy && !_scanning && !_deleting;
-            batchButton.Enabled = ready && (total > 0 || batch != null);
-            batchButton.Text = batch == null ? "多选" : "退出多选";
             allButton.Visible = batch != null;
             allButton.Enabled = ready && total > 0;
             allButton.Text = batch != null && batch.Count == total && total > 0 ? "取消全选" : "全选";
@@ -741,26 +764,24 @@ namespace AzurLaneL2D
             galleryHint.Visible = batch == null;
             galleryHint.Text = "单击选中  ·  双击预览  ·  ☆ 收藏  ·  F11 全屏";
             _btnDelete.Text = batch == null ? "删除已解包" : "删除所选 (" + count + ")";
-            _btnMultiPreview.Text = "同时预览 (" + count + ")";
-            _btnMultiPreview.Visible = _btnMultiPreview.Enabled = count > 0 && !_busy;
+            UiTheme.FitButton(_btnDelete, 112, 30);
+            UiTheme.FitButton(allButton, 76, 30);
+            UpdatePreviewAction(count);
             if (batchTransition != null) batchTransition.Set(false, batch != null);
             if (_btnDelete.Parent != null) _btnDelete.Parent.Invalidate();
             _btnDelete.Enabled = ready && (batch != null ? batch.Count > 0 :
                 _selectedModel != null && _lvModels.SelectedItems.Count == 1);
         }
 
-        void ToggleAll(bool allowClear = true)
+        void ToggleAll()
         {
             if (_busy || _scanning || _deleting || _lvModels.Items.Count == 0) return;
             if (gallery.Batch == null) SetBatch(true);
             var batch = gallery.Batch;
-            if (allowClear && batch.Count == _lvModels.Items.Count) batch.Clear();
+            if (batch.Count == _lvModels.Items.Count) batch.Clear();
             else foreach (ListViewItem row in _lvModels.Items) batch.Add((ModelInfo)row.Tag);
             batchAnchor = null;
-            if (batch.Count == 0 && _directBatchAuto) { SetBatch(false); return; }
-            UpdateBatchButtons();
-            gallery.Invalidate();
-            _lvModels.Invalidate();
+            RefreshChecks();
         }
 
         void MarkExport(ModelInfo model, bool range)
@@ -785,10 +806,7 @@ namespace AzurLaneL2D
                 if (!batch.Add(model)) batch.Remove(model);
                 batchAnchor = model;
             }
-            if (batch.Count == 0 && _directBatchAuto) { SetBatch(false); return; }
-            UpdateBatchButtons();
-            gallery.Invalidate();
-            _lvModels.Invalidate();
+            RefreshChecks();
         }
 
         void OpenGalleryPreview()
@@ -800,11 +818,11 @@ namespace AzurLaneL2D
 
         void GalleryKeyDown(object sender, KeyEventArgs e)
         {
-            if (e.KeyData == (Keys.Control | Keys.A)) ToggleAll(false);
+            if (e.KeyData == (Keys.Control | Keys.A)) ToggleAll();
             else if (e.KeyCode == Keys.Delete) _btnDelete.PerformClick();
             else if (sender == _lvModels && e.KeyCode == Keys.Space && gallery.Batch != null)
-                MarkExport(_selectedModel, e.Shift);
-            else if (sender == _lvModels && e.KeyCode == Keys.Enter && gallery.Batch == null)
+                MarkExport(_lvModels.FocusedItem == null ? _selectedModel : (ModelInfo)_lvModels.FocusedItem.Tag, e.Shift);
+            else if (e.KeyCode == Keys.Enter)
                 OpenGalleryPreview();
             else return;
             e.SuppressKeyPress = true;
@@ -845,12 +863,9 @@ namespace AzurLaneL2D
             {
                 gallery.Batch.IntersectWith(cards.Select(c => c.Model));
                 batchAnchor = null;
-                if (_libraryRoot == null || (_directBatchAuto && gallery.Batch.Count == 0)) SetBatch(false);
+                if (_libraryRoot == null || gallery.Batch.Count == 0) SetBatch(false);
             }
             gallery.SetItems(cards);
-            gallery.Locate(_selectedModel,restoreTop);
-            if (_libraryRoot!=null) restorePath=restoreTop=null;
-            else if (cards.Count==0 && restorePath==null) restoreTop=null;
         }
         void SaveGallery()
         {
@@ -861,10 +876,16 @@ namespace AzurLaneL2D
             _config.GallerySelection=imageRole != null ? beforeImagePath : ActiveModel==null ? null : ActiveModel.JsonPath;
             _config.GalleryTop=imageRole != null ? beforeImageTop : gallery.TopPath;
         }
+        void SyncViewVisibility()
+        {
+            bool empty = _lvModels.Items.Count == 0;
+            _emptyList.Visible = empty;
+            _lvModels.Visible = !empty && _config.GalleryList;
+            gallery.Visible = !empty && !_config.GalleryList;
+        }
         void ShowView()
         {
-            _lvModels.Visible=_config.GalleryList;
-            gallery.Visible=!_config.GalleryList;
+            SyncViewVisibility();
             viewButton.Text=_config.GalleryList ? "卡片" : "列表";
             if (gallery.Visible) gallery.Locate(_selectedModel,null);
         }
@@ -880,6 +901,9 @@ namespace AzurLaneL2D
                     oldStyle=FormBorderStyle; oldState=WindowState;
                     oldBounds=WindowState==FormWindowState.Normal ? Bounds : RestoreBounds;
                     savedSplitterDistance=_split.SplitterDistance;
+                    normalScrollSize = AutoScrollMinSize;
+                    AutoScrollPosition = Point.Empty;
+                    if (!normalScrollSize.IsEmpty) AutoScrollMinSize = Size.Empty;
                     headerHeight=shell.RowStyles[0].Height;
                     statusHeight=shell.RowStyles[2].Height;
                     inputHeight=body.RowStyles[0].Height;
@@ -890,6 +914,7 @@ namespace AzurLaneL2D
                 }
                 else
                 {
+                    if (!normalScrollSize.IsEmpty) AutoScrollMinSize = normalScrollSize;
                     FormBorderStyle=oldStyle;
                     Bounds=oldBounds;
                     WindowState=oldState;
@@ -1009,6 +1034,7 @@ namespace AzurLaneL2D
             int count = tags.Available ? filters.Count(x => x.Length > 0) : 0;
             bool open = filterDrawer.Expanded;
             filterButton.Text = "筛选" + (count == 0 ? "" : " " + count) + (open ? " ▴" : " ▾");
+            UiTheme.FitButton(filterButton, 76, 30);
             ((ThemedButton)filterButton).Chosen = open;
         }
 
@@ -1056,6 +1082,12 @@ namespace AzurLaneL2D
             foreach(Control c in parent.Controls)
             {
                 if (c==filterDrawer || c==_txtLog || c is ProgressBar) continue;
+                if (c == footer)
+                {
+                    UpdateFooterColor();
+                    galleryHint.ForeColor = _config.GalleryDark ? Color.AliceBlue : UiTheme.Muted;
+                    continue;
+                }
                 var banner = c as AppBanner;
                 if (banner != null)
                 {
@@ -1123,11 +1155,7 @@ namespace AzurLaneL2D
             restoreTop=_config.GalleryTop;
             gallery=new SkinCardGrid(highlight) { Dock=DockStyle.Fill, AccessibleName="皮肤库，单击选中，双击预览，星标收藏" };
             gallery.KeyDown += GalleryKeyDown;
-            gallery.DirectCheck += delegate(SkinChoice choice) {
-                if (_busy || _scanning || _deleting) return;
-                if (gallery.Batch == null) { SetBatch(true); _directBatchAuto = true; }
-                MarkExport(choice.Model, false);
-            };
+            gallery.DirectCheck += choice => MarkExport(choice.Model, false);
             gallery.Toggle += delegate(SkinChoice c) {
                 if (gallery.Batch != null || (ModifierKeys & Keys.Control) != 0)
                     MarkExport(c.Model, (ModifierKeys & Keys.Shift) != 0);
@@ -1151,48 +1179,41 @@ namespace AzurLaneL2D
             order.Items.AddRange(new object[]{"按资源名","按名称","文件最新","★ 收藏","最近打开","商店档期"});
             order.SelectedIndex=Math.Max(0,Math.Min(5,_config.GalleryOrder));
             order.SelectedIndexChanged+=delegate { PopulateModelList(); };
-            order.Margin=new Padding(0,0,6,0);
-            viewButton=UiTheme.MakeButton("列表",false,56,28);
+            order.Font = Font;
+            order.Width = PreviewTheme.ComboWidth(order, 108);
+            order.Margin = PreviewTheme.Insets(this, 0, 0, 6, 0);
+            viewButton=UiTheme.MakeButton("列表",false,56,30);
             viewButton.Click+=delegate { _config.GalleryList=!_config.GalleryList; ShowView(); };
-            filterButton=UiTheme.MakeButton("筛选 ▾",false,76,28);
+            filterButton=UiTheme.MakeButton("筛选 ▾",false,76,30);
             filterDrawer = new SkinFilterDrawer(host, ApplyFilters, ToggleFilters, ChooseGalleryData, RestoreGalleryData);
             filterDrawer.Theme(_config.GalleryDark);
             filterDrawer.Bind(tags, filters, !string.IsNullOrEmpty(_config.GalleryData));
             filterButton.Click += delegate { ToggleFilters(); };
             Disposed += delegate { expandButton.Dispose(); };
-            detailButton=UiTheme.MakeButton("详情",false,56,28);
+            detailButton=UiTheme.MakeButton("详情",false,56,30);
             detailButton.Click+=delegate {
                 if(full) ToggleFull();
                 _config.GalleryCollapsed=!_split.Panel2Collapsed;
                 _split.Panel2Collapsed=_config.GalleryCollapsed;
-                if(detailButton.Width > PreviewTheme.Px(this, 60)) detailButton.Text=_config.GalleryCollapsed ? "显示详情" : "收起详情";
+                if(detailButton.Text != "详情") detailButton.Text=_config.GalleryCollapsed ? "显示详情" : "收起详情";
             };
-            resetButton=UiTheme.MakeButton("重置",false,52,28);
+            resetButton=UiTheme.MakeButton("重置",false,52,30);
             resetButton.Click+=delegate { ResetGallery(); };
             _tip.SetToolTip(resetButton,"清空搜索、类型和筛选，恢复默认排序");
-            toolsButton=UiTheme.MakeButton("工具 ▾",false,64,28);
+            toolsButton=UiTheme.MakeButton("工具 ▾",false,64,30);
             toolsButton.Click+=delegate { CreateToolsMenu().Show(toolsButton,new Point(0,toolsButton.Height)); };
             _tip.SetToolTip(toolsButton,"主题、资源检查和缩略图缓存");
             order.AccessibleName="排序、收藏与最近打开";
             _tip.SetToolTip(order,order.AccessibleName);
             searchTools.Controls.AddRange(new Control[]{order,filterButton,resetButton});
             viewTools.Controls.AddRange(new Control[]{toolsButton,viewButton,detailButton});
-            row.Resize+=delegate {
+            foreach (Button b in searchTools.Controls.OfType<Button>()) b.Margin = PreviewTheme.Insets(this, 0, 0, 5, 0);
+            foreach (Button b in viewTools.Controls.OfType<Button>()) b.Margin = PreviewTheme.Insets(this, 5, 0, 0, 0);
+            row.Resize += delegate {
                 bool narrow = row.ClientSize.Width < PreviewTheme.Px(this, 540);
-                detailButton.Width = PreviewTheme.Px(this, narrow ? 52 : 82);
                 detailButton.Text = narrow ? "详情" : _split.Panel2Collapsed ? "显示详情" : "收起详情";
-                int floor = Math.Max(TextRenderer.MeasureText("按资源名", order.Font, Size.Empty, TextFormatFlags.NoPadding).Width,
-                    TextRenderer.MeasureText("商店档期", order.Font, Size.Empty, TextFormatFlags.NoPadding).Width)
-                    + PreviewTheme.Px(order, 36);
-                int available = row.ClientSize.Width - viewTools.PreferredSize.Width - order.Margin.Horizontal
-                    - filterButton.Width - filterButton.Margin.Horizontal - resetButton.Width - resetButton.Margin.Horizontal;
-                order.Width = Math.Max(PreviewTheme.Px(order, 68),
-                    Math.Min(available, Math.Max(floor, PreviewTheme.Px(order, 108))));
+                UiTheme.FitButton(detailButton, narrow ? 52 : 82, 30);
             };
-            foreach (var button in new[] { filterButton, resetButton, toolsButton, detailButton, viewButton })
-                button.Height = 30;
-            foreach(Button b in searchTools.Controls.OfType<Button>()) b.Margin=new Padding(0,0,5,0);
-            foreach(Button b in viewTools.Controls.OfType<Button>()) b.Margin=new Padding(5,0,0,0);
             ShowView();
             return row;
         }

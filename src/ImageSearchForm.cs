@@ -81,6 +81,8 @@ namespace AzurLaneL2D
         bool dragging;
         internal ImageCandidate Selected { get; private set; }
 
+        private int Px(int dip) { return PreviewTheme.Px(this, dip); }
+
         internal ImageSearchForm(IList<ModelInfo> models)
         {
             AppBrand.ApplyWindowIcon(this);
@@ -89,23 +91,25 @@ namespace AzurLaneL2D
             StartPosition = FormStartPosition.CenterParent;
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = MinimizeBox = ShowInTaskbar = false;
-            AutoScaleDimensions = new SizeF(96, 96);
-            AutoScaleMode = AutoScaleMode.Dpi;
-            ClientSize = new Size(792, 502);
             BackColor = UiTheme.Card;
             ForeColor = UiTheme.TextColor;
             Font = UiTheme.F(9F, FontStyle.Regular);
             var select = UiTheme.MakeButton("选择图片…", false, 104, 34);
             var paste = UiTheme.MakeButton("粘贴图片", false, 92, 34);
-            select.Location = new Point(18, 16);
-            paste.Location = new Point(130, 16);
-            reset.Location = new Point(230, 16);
-            run.Location = new Point(214, 450);
-            preview.SetBounds(18, 62, 302, 376);
+            int gap = Px(8), left = Px(18);
+            select.Location = new Point(left, Px(16));
+            paste.Location = new Point(select.Right + gap, select.Top);
+            reset.Location = new Point(paste.Right + gap, select.Top);
+            int resultsLeft = reset.Right + Px(22);
+            status.SetBounds(resultsLeft, Px(12), Px(432), Px(42));
+            int width = (int)Math.Ceiling((status.Right + left) * 96.0 / PreviewTheme.Dpi(this));
+            UiTheme.FitWindow(this, width, 502, width, 420, false);
+            int bottom = Math.Max(Px(420), ClientSize.Height) - Px(18);
+            run.Location = new Point(reset.Right - run.Width, bottom - run.Height);
+            preview.SetBounds(left, Px(62), reset.Right - left, run.Top - Px(12) - Px(62));
             var hint = new Label { Text = "可拖动框选人物或脸部", ForeColor = UiTheme.Muted,
-                TextAlign = ContentAlignment.MiddleLeft, Bounds = new Rectangle(18, 450, 188, 34) };
-            status.SetBounds(342, 12, 430, 42);
-            rows.SetBounds(342, 62, 432, 422);
+                TextAlign = ContentAlignment.MiddleLeft, Bounds = new Rectangle(left, run.Top, run.Left - gap - left, run.Height) };
+            rows.SetBounds(resultsLeft, preview.Top, status.Width, run.Bottom - preview.Top);
             Controls.AddRange(new Control[] { select, paste, reset, run, preview, status, rows, hint });
             run.Enabled = reset.Enabled = false;
             select.Click += delegate {
@@ -166,7 +170,7 @@ namespace AzurLaneL2D
                     e.Graphics.FillRectangle(shade, PhotoBounds());
                     e.Graphics.ResetClip();
                 }
-                using (var border = new Pen(Color.White, 2)) e.Graphics.DrawRectangle(border, selection);
+                using (var border = new Pen(Color.White, Px(2))) e.Graphics.DrawRectangle(border, selection);
             }
         }
 
@@ -335,22 +339,23 @@ namespace AzurLaneL2D
                 int y = index++ * step;
                 int count = library.Count(candidate.Matches);
                 int x = rows.Width*43/100;
+                var pick = UiTheme.MakeButton("查看", false, 60, 34);
+                pick.Location = new Point(rows.Width - pick.Width, y + (step - pick.Height) / 2);
+                int slot = (pick.Left - x) / 3;
                 foreach (string data in candidate.images.Take(3))
                 {
                     using (var stream = new MemoryStream(Convert.FromBase64String(data)))
                     using (var img = Image.FromStream(stream))
                         rows.Controls.Add(new PictureBox { Image = new Bitmap(img), SizeMode = PictureBoxSizeMode.Zoom,
-                            Bounds = new Rectangle(x, y + 2, step*2/3, step - 10), BackColor = UiTheme.Bg });
-                    x += step*3/4;
+                            Bounds = new Rectangle(x, y + Px(2), slot - Px(6), step - Px(10)), BackColor = UiTheme.Bg });
+                    x += slot;
                 }
                 int width = rows.Width*40/100;
                 rows.Controls.Add(new Label { Text = index + "   " + candidate.name, AutoEllipsis = true,
                     UseMnemonic = false, TextAlign = ContentAlignment.BottomLeft,
-                    Bounds = new Rectangle(0, y, width, step/2-2) });
+                    Bounds = new Rectangle(0, y, width, step/2-Px(2)) });
                 rows.Controls.Add(new Label { Text = candidate.count + " 张参考图 · " + (count == 0 ? "未解包" : "库内 " + count + " 项"),
-                    ForeColor = UiTheme.Muted, Bounds = new Rectangle(0, y+step/2+2, width, step/2-3) });
-                var pick = UiTheme.MakeButton("查看", false, rows.Width*14/100, step*2/5);
-                pick.Location = new Point(rows.Width-pick.Width, y+step/4);
+                    ForeColor = UiTheme.Muted, Bounds = new Rectangle(0, y+step/2+Px(2), width, step/2-Px(3)) });
                 pick.Enabled = count > 0;
                 pick.Click += delegate { Selected = candidate; DialogResult = DialogResult.OK; };
                 rows.Controls.Add(pick);

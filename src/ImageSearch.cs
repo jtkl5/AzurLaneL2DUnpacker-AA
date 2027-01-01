@@ -122,8 +122,10 @@ namespace AzurLaneL2D
 
         Control SearchBox()
         {
-            var host = new Panel { Dock = DockStyle.Fill, Margin = new Padding(0, 3, 6, 3) };
+            var host = new Panel { Anchor = AnchorStyles.Left | AnchorStyles.Right,
+                Height = PreviewTheme.Px(this, 30), Margin = PreviewTheme.Insets(this, 0, 0, 6, 0) };
             normalSearch = Field(_txtSearch, true);
+            normalSearch.Dock = DockStyle.Fill;
             clearImageRole = UiTheme.MakeButton("", true, 160, 32);
             clearImageRole.Dock = DockStyle.Fill;
             clearImageRole.Visible = false;

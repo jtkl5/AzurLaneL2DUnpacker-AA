@@ -585,7 +585,11 @@ namespace AzurLaneL2D
                 case Keys.End: current = items.Count - 1; break;
                 case Keys.PageUp: current -= page; break;
                 case Keys.PageDown: current += page; break;
-                case Keys.Enter: if (Batch == null && Open != null) Open(items[current]); e.SuppressKeyPress = true; return;
+                case Keys.Enter:
+                    if (Batch != null) base.OnKeyDown(e);
+                    else if (Open != null) Open(items[current]);
+                    e.SuppressKeyPress = true;
+                    return;
                 case Keys.Space: if (Toggle != null) Toggle(items[current]); break;
                 default: base.OnKeyDown(e); return;
             }

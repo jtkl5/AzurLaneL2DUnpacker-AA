@@ -29,7 +29,7 @@ namespace AzurLaneL2D
         private readonly ToolTip messageTips = new ToolTip();
         private readonly TableLayoutPanel adbPanel = new TableLayoutPanel();
         private readonly TextBox adbLog = new TextBox();
-        private readonly Button showLog = UiTheme.MakeButton("查看 ADB 日志", false, 116, 28);
+        private readonly Button showLog = UiTheme.MakeButton("查看 ADB 日志", false, 116, 30);
         private string diagnosticLog;
         private readonly Label summary = new Label();
         private readonly CheckBox faces = new CheckBox();
@@ -105,23 +105,22 @@ namespace AzurLaneL2D
             Font = UiTheme.F(9F, FontStyle.Regular);
             BackColor = UiTheme.Bg;
             StartPosition = FormStartPosition.CenterParent;
-            MinimumSize = new Size(850, 500);
-            var area = Screen.FromPoint(Cursor.Position).WorkingArea;
-            ClientSize = new Size(Math.Min(1080, Math.Max(850, area.Width - 52)), Math.Min(704, Math.Max(500, area.Height - 88)));
-            AutoScaleDimensions = new SizeF(96, 96);
-            AutoScaleMode = AutoScaleMode.Dpi;
+            UiTheme.FitWindow(this, 1080, 704, 850, 500, false);
+            sources.Font = category.Font = order.Font = Font;
+            int controlHeight = Math.Max(category.Height, Px(30));
+            int rowHeight = Math.Max(controlHeight, refresh.Height) + Px(10);
             ShowInTaskbar = false;
             MinimizeBox = false;
-            var layout = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(16, 12, 16, 10),
+            var layout = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = PreviewTheme.Insets(this, 16, 12, 16, 10),
                 RowCount = 5, ColumnCount = 1 };
             layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            foreach (int height in new[] { 98, 0, 42, 40 })
+            foreach (int height in new[] { 2 * rowHeight + 2 * Px(9) + Px(6), 0, rowHeight, rowHeight })
                 layout.RowStyles.Add(height == 0 ? new RowStyle(SizeType.Percent, 100) : new RowStyle(SizeType.Absolute, height));
             layout.RowStyles.Insert(1, new RowStyle(SizeType.AutoSize));
             Controls.Add(layout);
             header.Dock = DockStyle.Fill;
-            header.Margin = new Padding(0, 0, 0, 6);
-            header.Padding = new Padding(12, 9, 12, 9);
+            header.Margin = PreviewTheme.Insets(this, 0, 0, 0, 6);
+            header.Padding = PreviewTheme.Insets(this, 12, 9, 12, 9);
             header.BackColor = Color.White;
             header.ColumnCount = 1;
             header.RowCount = 2;
@@ -138,24 +137,20 @@ namespace AzurLaneL2D
             layout.Controls.Add(header, 0, 0);
 
             sources.DropDownStyle = ComboBoxStyle.DropDownList;
-            sources.DropDownWidth = 760;
-            sources.Dock = DockStyle.Fill;
-            sources.Margin = new Padding(3, 5, 6, 0);
+            sources.DropDownWidth = Px(760);
             var locations = Row("来源", sources, refresh, browse);
             header.Controls.Add(locations, 0, 0);
             category.DropDownStyle = ComboBoxStyle.DropDownList;
             category.Items.AddRange(new object[] { "全部类型", "静态立绘", "动态立绘", "Live2D", SkinPairs.Label, "不完整", "所有版本" });
-            category.Width = 106;
+            category.Width = PreviewTheme.ComboWidth(category, 106);
             category.SelectedIndex = liveOnly ? 3 : 0;
-            category.Margin = new Padding(3, 5, 6, 0);
             order.DropDownStyle = ComboBoxStyle.DropDownList;
             order.AccessibleName = "皮肤排序";
             order.Items.AddRange(new object[] { "按资源名", "商店档期" });
             order.SelectedIndex = 0;
-            order.Width = category.Width;
-            order.Margin = category.Margin;
+            order.Width = PreviewTheme.ComboWidth(order, 106);
             messageTips.SetToolTip(order, "商店档期按售卖开始时间从新到旧排列，包含返场。没有日期的皮肤排在最后。");
-            search = new SearchField(query, true) { Height = 30, Margin = new Padding(3, 0, 6, 0) };
+            search = new SearchField(query, true) { Height = controlHeight };
             bool hasWiki = wiki.Available;
             query.AccessibleName = hasWiki ? "搜舰船、皮肤、资源名或 WIKI 词语，如折扇" : "搜索舰船、皮肤或资源名";
             messageTips.SetToolTip(query, hasWiki
@@ -173,7 +168,7 @@ namespace AzurLaneL2D
                 query.Focus();
             };
 
-            var results = new Panel { Dock = DockStyle.Fill, Margin = new Padding(3, 4, 3, 0) };
+            var results = new Panel { Dock = DockStyle.Fill, Margin = PreviewTheme.Insets(this, 3, 4, 3, 0) };
             cards = new SkinCardGrid(picked) { Dock = DockStyle.Fill };
             cards.Open+=PreviewChoice;
             cards.Toggle += delegate(SkinChoice choice)
@@ -200,12 +195,12 @@ namespace AzurLaneL2D
             list.MultiSelect = false;
             list.HideSelection = false;
             list.BorderStyle = BorderStyle.None;
-            list.Columns.Add("舰船 / 皮肤", 300);
-            list.Columns.Add("资源名", 244);
-            list.Columns.Add("类型", 132);
-            list.Columns.Add("文件数", 69, HorizontalAlignment.Right);
-            list.Columns.Add("含依赖大小", 98, HorizontalAlignment.Right);
-            list.Resize += delegate { list.Columns[0].Width = Math.Max(210, list.ClientSize.Width - 550); };
+            list.Columns.Add("舰船 / 皮肤", Px(300));
+            list.Columns.Add("资源名", Px(244));
+            list.Columns.Add("类型", Px(132));
+            list.Columns.Add("文件数", Px(69), HorizontalAlignment.Right);
+            list.Columns.Add("含依赖大小", Px(98), HorizontalAlignment.Right);
+            list.Resize += delegate { list.Columns[0].Width = Math.Max(Px(210), list.ClientSize.Width - Px(550) - SystemInformation.VerticalScrollBarWidth); };
             results.Controls.Add(list);
             BuildAdbPanel();
             layout.Controls.Add(adbPanel, 0, 1);
@@ -223,7 +218,6 @@ namespace AzurLaneL2D
             faces.Text = "导出表情差分";
             faces.AutoSize = true;
             faces.Checked = extractFaces;
-            faces.Margin = new Padding(16, 9, 14, 0);
             var close = UiTheme.MakeButton("取消", false, 76, 30);
             close.DialogResult = DialogResult.Cancel;
             CancelButton = close;
@@ -242,7 +236,10 @@ namespace AzurLaneL2D
             };
             select.Click += delegate { picked.UnionWith(visible); SyncChecks(); };
             clear.Click += delegate { picked.Clear(); SyncChecks(); };
-            sources.SelectedIndexChanged += async delegate { if (!loading) await LoadSource(); };
+            sources.SelectedIndexChanged += async delegate {
+                messageTips.SetToolTip(sources, sources.Text);
+                if (!loading) await LoadSource();
+            };
             refresh.Click += async delegate { await FindSources(null); };
             browse.Click += async delegate
             {
@@ -264,14 +261,14 @@ namespace AzurLaneL2D
         {
             adbPanel.Visible = showLog.Visible = false;
             adbPanel.Dock = DockStyle.Top;
-            adbPanel.Height = 120;
-            adbPanel.Margin = new Padding(0, 0, 0, 4);
-            adbPanel.Padding = new Padding(12, 2, 8, 6);
+            adbPanel.Height = Px(126);
+            adbPanel.Margin = PreviewTheme.Insets(this, 0, 0, 0, 4);
+            adbPanel.Padding = PreviewTheme.Insets(this, 12, 2, 8, 6);
             adbPanel.BackColor = adbLog.BackColor = Color.White;
             adbPanel.ColumnCount = 1;
             adbPanel.RowCount = 2;
             adbPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            adbPanel.RowStyles.Add(new RowStyle(SizeType.Absolute, 34));
+            adbPanel.RowStyles.Add(new RowStyle(SizeType.Absolute, Px(40)));
             adbPanel.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             adbPanel.Paint += delegate(object sender, PaintEventArgs e) {
                 using (var brush = new SolidBrush(PreviewTheme.Gold))
@@ -279,8 +276,8 @@ namespace AzurLaneL2D
             };
             var title = new Label { Text = "ADB 诊断日志", TextAlign = ContentAlignment.MiddleLeft,
                 Font = UiTheme.F(9F, FontStyle.Bold) };
-            var copy = UiTheme.MakeButton("复制日志", false, 80, 26);
-            var hide = UiTheme.MakeButton("收起", false, 60, 26);
+            var copy = UiTheme.MakeButton("复制日志", false, 80, 30);
+            var hide = UiTheme.MakeButton("收起", false, 60, 30);
             adbPanel.Controls.Add(Row(null, title, copy, hide), 0, 0);
             adbLog.AccessibleName = title.Text;
             adbLog.Multiline = adbLog.ReadOnly = true;
@@ -289,7 +286,7 @@ namespace AzurLaneL2D
             adbLog.Font = new Font("Consolas", 9.5F);
             adbLog.ForeColor = PreviewTheme.InkPrimary;
             adbLog.Dock = DockStyle.Fill;
-            adbLog.Margin = new Padding(4, 2, 0, 0);
+            adbLog.Margin = PreviewTheme.Insets(this, 4, 2, 0, 0);
             adbPanel.Controls.Add(adbLog, 0, 1);
             copy.Click += delegate {
                 try { Clipboard.SetText(diagnosticLog); }
@@ -324,25 +321,28 @@ namespace AzurLaneL2D
             SetMessageTip(message.Text);
         }
 
-        private static Control Row(string label, Control main, params Control[] controls)
+        private int Px(int dip) { return PreviewTheme.Px(this, dip); }
+
+        private Control Row(string label, Control main, params Control[] controls)
         {
             var row = new TableLayoutPanel { Dock = DockStyle.Fill, RowCount = 1, Margin = Padding.Empty,
                 ColumnCount = controls.Length + (label == null ? 1 : 2) };
             if (label != null)
             {
-                row.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 49));
+                row.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, Math.Max(Px(44), TextRenderer.MeasureText(label, Font).Width + Px(14))));
                 row.Controls.Add(new Label { Text = label, TextAlign = ContentAlignment.MiddleLeft, Dock = DockStyle.Fill });
             }
             row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            main.Dock = DockStyle.None;
-            main.Anchor = AnchorStyles.Left | AnchorStyles.Right;
-            main.Margin = new Padding(3, 0, 6, 0);
+            main.Dock = main is Label ? DockStyle.Fill : DockStyle.None;
+            if (!(main is Label)) main.Anchor = AnchorStyles.Left | AnchorStyles.Right;
+            main.Margin = PreviewTheme.Insets(this, 3, 0, 6, 0);
             row.Controls.Add(main);
             foreach (var control in controls)
             {
                 row.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+                if (control is Button) control.Height = Math.Max(category.Height, Px(30));
                 control.Anchor = AnchorStyles.Left;
-                control.Margin = new Padding(6, 0, 2, 0);
+                control.Margin = PreviewTheme.Insets(this, 6, 0, 2, 0);
                 row.Controls.Add(control);
             }
             return row;
@@ -401,6 +401,8 @@ namespace AzurLaneL2D
         private void ShowSources(string selected, List<SkinSource> result, List<string> notes, string log)
         {
             sources.Items.AddRange(result.ToArray());
+            sources.DropDownWidth = Math.Min(Screen.FromControl(this).WorkingArea.Width,
+                Math.Max(sources.Width, PreviewTheme.ComboWidth(sources, 760)));
             if (selected == null && !result.Any(s => s.Remote))
             {
                 scanNote = string.Join("  ", notes).Replace("\r", "").Replace("\n", "  ");

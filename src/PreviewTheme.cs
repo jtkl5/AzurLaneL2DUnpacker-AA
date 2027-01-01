@@ -237,6 +237,25 @@ namespace AzurLaneL2D
             return (int)Math.Round(dip * Dpi(c) / 96f);
         }
 
+        internal static Padding Insets(Control control, int left, int top, int right, int bottom)
+        {
+            return new Padding(Px(control, left), Px(control, top), Px(control, right), Px(control, bottom));
+        }
+
+        internal static int TextWidth(Control control, string text)
+        {
+            return TextRenderer.MeasureText(text, control.Font, Size.Empty,
+                TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding | TextFormatFlags.SingleLine).Width;
+        }
+
+        internal static int ComboWidth(ComboBox combo, int minDip)
+        {
+            int width = Px(combo, minDip);
+            foreach (object item in combo.Items)
+                width = Math.Max(width, TextWidth(combo, combo.GetItemText(item)) + Px(combo, 36));
+            return width;
+        }
+
         public static GraphicsPath RoundedRect(Rectangle rect, int radius)
         {
             GraphicsPath path = new GraphicsPath();
@@ -1139,7 +1158,7 @@ namespace AzurLaneL2D
 
         private void UpdateHeight()
         {
-            ItemHeight = Math.Max(Font.Height + PreviewTheme.Px(this, 4), PreviewTheme.Px(this, 26));
+            ItemHeight = Math.Max(Font.Height + PreviewTheme.Px(this, 4), PreviewTheme.Px(this, 30) - 6);
         }
 
         protected override void OnFontChanged(EventArgs e) { base.OnFontChanged(e); UpdateHeight(); }

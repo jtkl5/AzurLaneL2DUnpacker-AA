@@ -31,12 +31,43 @@ namespace AzurLaneL2D
             return new Font(FontName, size, style, GraphicsUnit.Point);
         }
 
+        // WindowWidth and WindowHeight are saved client pixels, not design units.
+        internal static void FitWindow(Form form, int width, int height, int minWidth, int minHeight, bool restored)
+        {
+            form.AutoScaleMode = AutoScaleMode.None;
+            Rectangle area = Screen.FromPoint(Cursor.Position).WorkingArea;
+            Size minimum = new Size(PreviewTheme.Px(form, minWidth), PreviewTheme.Px(form, minHeight));
+            Size desired = restored ? new Size(width, height) :
+                new Size(PreviewTheme.Px(form, width), PreviewTheme.Px(form, height));
+            // Resolve the non-client frame after applying FixedDialog / Sizable.
+            form.ClientSize = new Size(Math.Min(area.Width, Math.Max(minimum.Width, desired.Width)),
+                Math.Min(area.Height, Math.Max(minimum.Height, desired.Height)));
+            Size frame = form.Size - form.ClientSize;
+            form.MinimumSize = new Size(Math.Min(area.Width, minimum.Width + frame.Width),
+                Math.Min(area.Height, minimum.Height + frame.Height));
+            form.Size = new Size(Math.Min(area.Width, form.Width), Math.Min(area.Height, form.Height));
+            if (minimum.Width + frame.Width > area.Width || minimum.Height + frame.Height > area.Height)
+            {
+                // Adding scrollbars before handle creation makes WinForms grow the outer window.
+                form.Load += delegate {
+                    form.AutoScroll = true;
+                    form.AutoScrollMinSize = minimum;
+                };
+            }
+        }
+
+        internal static void FitButton(Button button, int widthDip, int heightDip)
+        {
+            button.Size = new Size(Math.Max(PreviewTheme.Px(button, widthDip),
+                PreviewTheme.TextWidth(button, button.Text) + PreviewTheme.Px(button, 24)),
+                Math.Max(button.Font.Height + PreviewTheme.Px(button, 6), PreviewTheme.Px(button, heightDip)));
+        }
+
         public static Button MakeButton(string text, bool primary, int width, int height)
         {
             Button b = new ThemedButton { Primary = primary };
             b.Text = text;
             b.AutoSize = false;
-            b.Size = new Size(width, height);
             b.FlatStyle = FlatStyle.Flat;
             b.UseVisualStyleBackColor = false;
             b.BackColor = primary ? Accent : Card;
@@ -48,14 +79,15 @@ namespace AzurLaneL2D
             b.FlatAppearance.MouseDownBackColor = primary ? AccentDown : Color.FromArgb(226, 232, 240);
             b.Cursor = Cursors.Hand;
             b.TextAlign = ContentAlignment.MiddleCenter;
-            b.Margin = new Padding(4, 1, 0, 0);
+            FitButton(b, width, height);
+            b.Margin = PreviewTheme.Insets(b, 4, 0, 0, 0);
             return b;
         }
 
         public static Button MakeHeaderButton(string text)
         {
             Button b = MakeButton(text, false, 82, 33);
-            b.Margin = new Padding(8, 0, 0, 0);
+            b.Margin = PreviewTheme.Insets(b, 8, 0, 0, 0);
             return b;
         }
 
@@ -139,7 +171,7 @@ namespace AzurLaneL2D
             {
                 ink = PreviewTheme.InkMuted;
                 fill = end = dark ? PreviewTheme.NightField : Color.FromArgb(239, 243, 248);
-                edge = dark ? PreviewTheme.NightEdge : PreviewTheme.BorderSubtle;
+                edge = dark ? PreviewTheme.NightEdge : PreviewTheme.BorderMid;
             }
             using (var path = PreviewTheme.RoundedRect(new Rectangle(0, 0, Width - 1, Height - 1),
                 Primary || Pill ? Height / 2 : PreviewTheme.Px(this, 8)))
@@ -147,7 +179,7 @@ namespace AzurLaneL2D
             using (var pen = new Pen(edge))
             {
                 g.FillPath(brush, path);
-                if (!Primary) g.DrawPath(pen, path);
+                if (!Primary || !Enabled) g.DrawPath(pen, path);
             }
             TextRenderer.DrawText(g, Text, Font, ClientRectangle, ink,
                 TextFormatFlags.HorizontalCenter | PreviewTheme.LabelFlags);
@@ -191,7 +223,7 @@ namespace AzurLaneL2D
         private bool _scanning;
         private bool _deleting;
         private string _libraryRoot;
-        private readonly Button _btnMultiPreview = UiTheme.MakeButton("同时预览", true, 120, 30);
+        private readonly Panel footer = new Panel();
         private StateTransition batchTransition;
         private readonly Button _btnDelete = UiTheme.MakeButton("删除已解包", false, 102, 28);
         private bool _updatingList;
@@ -292,17 +324,10 @@ namespace AzurLaneL2D
             Text = "碧蓝立绘工坊";
             BackColor = UiTheme.Bg;
             Font = UiTheme.F(9F, FontStyle.Regular);
-            AutoScaleDimensions = new SizeF(96F, 96F);
-            AutoScaleMode = AutoScaleMode.Dpi;
             DoubleBuffered = true;
             StartPosition = FormStartPosition.CenterScreen;
-            MinimumSize = new Size(960, 645);
-            Rectangle wa = Screen.PrimaryScreen.WorkingArea;
-            int w = Math.Max(960, Math.Min(_config.WindowWidth, Math.Max(960, wa.Width - 40)));
-            int h = Math.Max(645, Math.Min(_config.WindowHeight, Math.Max(645, wa.Height - 80)));
-            ClientSize = new Size(w, h);
+            UiTheme.FitWindow(this, _config.WindowWidth, _config.WindowHeight, 960, 645, true);
             AppBrand.ApplyWindowIcon(this);
-            AutoScaleMode = AutoScaleMode.Dpi;
         }
 
         private void BuildUi()
@@ -314,29 +339,29 @@ namespace AzurLaneL2D
             root.RowCount = 3;
             root.Margin = new Padding(0);
             root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
-            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 58F));
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, PreviewTheme.Px(this, 58)));
             root.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
-            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 40F));
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, PreviewTheme.Px(this, 40)));
 
             TableLayoutPanel content = body = new TableLayoutPanel();
             content.Dock = DockStyle.Fill;
             content.BackColor = UiTheme.Bg;
             content.ColumnCount = 1;
             content.RowCount = 2;
-            content.Padding = new Padding(14, 12, 14, 10);
+            content.Padding = PreviewTheme.Insets(this, 14, 12, 14, 10);
             content.Margin = Padding.Empty;
             content.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
-            content.RowStyles.Add(new RowStyle(SizeType.Absolute, 138F));
+            content.RowStyles.Add(new RowStyle(SizeType.Absolute, 0));
             content.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
 
             Control input = BuildInputGroup();
-            input.Margin = new Padding(0, 0, 0, 12);
+            input.Margin = PreviewTheme.Insets(this, 0, 0, 0, 12);
             content.Controls.Add(input, 0, 0);
 
             _split = new SplitContainer();
             _split.Dock = DockStyle.Fill;
             _split.Orientation = Orientation.Vertical;
-            _split.SplitterWidth = 12;
+            _split.SplitterWidth = PreviewTheme.Px(this, 12);
             _split.BackColor = UiTheme.Bg;
             _split.Margin = Padding.Empty;
             _split.Panel1.BackColor = UiTheme.Card;
@@ -360,23 +385,23 @@ namespace AzurLaneL2D
             _tip.SetToolTip(_chkOverwrite, "\u5141\u8BB8\u8986\u76D6\u8F93\u51FA\u76EE\u5F55\u4E2D\u5DF2\u7ECF\u5B58\u5728\u7684\u540C\u540D\u6587\u4EF6\u3002\n\u4E0D\u52FE\u9009\u65F6\uFF0C\u91CD\u590D\u89E3\u5305\u53EF\u80FD\u8DF3\u8FC7\u5DF2\u5B58\u5728\u6587\u4EF6\u3002");
             _tip.SetToolTip(_chkBezier, "\u628A\u52A8\u4F5C\u7247\u6BB5\u4E2D\u7684 Linear \u6BB5\u6309 B\u00E9zier \u6BB5\u5BFC\u51FA\u3002\n\u5982\u679C\u5BFC\u51FA\u7684\u52A8\u4F5C\u770B\u8D77\u6765\u5361\u987F\u6216\u4E0D\u987A\u6ED1\u53EF\u4EE5\u6253\u5F00\u3002");
             _tip.SetToolTip(_chkAnimationClip, "\u6539\u4ECE AnimationClip \u5BFC\u51FA\u52A8\u4F5C\u3002\n\u5982\u679C\u9ED8\u8BA4\u65B9\u5F0F\u5BFC\u51FA\u7684\u52A8\u4F5C\u7F3A\u5931\u6216\u5F02\u5E38\u53EF\u4EE5\u5C1D\u8BD5\u3002");
-            _tip.SetToolTip(_btnPreview, "在四角星圆点内点击或开始拖动，左键平移，滚轮缩放。");
+
             _tip.SetToolTip(_btnCopyJson, "复制所选图片、骨架或模型文件的完整路径。");
         }
 
         private Control BuildHeader()
         {
             var header = new AppBanner { Dock = DockStyle.Fill, Margin = Padding.Empty,
-                BackColor = Color.White, ColumnCount = 2, RowCount = 1, Padding = new Padding(62, 0, 18, 0) };
+                BackColor = Color.White, ColumnCount = 2, RowCount = 1, Padding = PreviewTheme.Insets(this, 62, 0, 18, 0) };
             header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             header.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             header.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             var title = new Label { Text = "碧蓝立绘工坊", ForeColor = PreviewTheme.InkPrimary,
                 BackColor = Color.Transparent, Font = UiTheme.F(13.5f, FontStyle.Bold), Dock = DockStyle.Top,
-                TextAlign = ContentAlignment.BottomLeft, Height = 30, Margin = Padding.Empty };
+                TextAlign = ContentAlignment.BottomLeft, Height = PreviewTheme.Px(this, 30), Margin = Padding.Empty };
             var subtitle = new Label { Text = "Live2D · Spine · 立绘鉴赏", ForeColor = PreviewTheme.InkSecondary,
                 BackColor = Color.Transparent, Font = UiTheme.F(8.5f, FontStyle.Regular), Dock = DockStyle.Fill,
-                TextAlign = ContentAlignment.TopLeft, Padding = new Padding(1, 1, 0, 0), Margin = Padding.Empty };
+                TextAlign = ContentAlignment.TopLeft, Padding = PreviewTheme.Insets(this, 1, 1, 0, 0), Margin = Padding.Empty };
             var brand = new Panel { Dock = DockStyle.Fill, BackColor = Color.Transparent, Margin = Padding.Empty };
             brand.Controls.Add(subtitle);
             brand.Controls.Add(title);
@@ -395,7 +420,7 @@ namespace AzurLaneL2D
             _btnFind.Click += BtnFind_Click;
             _btnSettings.Click += BtnSettings_Click;
             _btnHelp.Click += BtnHelp_Click;
-            manualButton.Width = 110;
+            UiTheme.FitButton(manualButton, 110, 33);
             manualButton.Click += delegate(object sender, EventArgs e) {
                 var pointer = e as MouseEventArgs;
                 if (pointer == null || pointer.X < manualButton.Width - PreviewTheme.Px(manualButton, 32))
@@ -418,7 +443,8 @@ namespace AzurLaneL2D
 
         internal static Panel Field(TextBox box, bool search)
         {
-            return new SearchField(box, search) { Dock = DockStyle.Fill, Margin = new Padding(0, 3, 6, 3) };
+            return new SearchField(box, search) { Height = PreviewTheme.Px(box, 30),
+                Anchor = AnchorStyles.Left | AnchorStyles.Right, Margin = PreviewTheme.Insets(box, 0, 0, 6, 0) };
         }
 
         private readonly Button manualButton = UiTheme.MakeHeaderButton("手动解包 ▾");
@@ -456,7 +482,7 @@ namespace AzurLaneL2D
         private Control BuildInputGroup()
         {
             var g = new Panel { Dock = DockStyle.Fill, Margin = Padding.Empty,
-                Padding = new Padding(16, 8, 16, 6), BackColor = UiTheme.Card };
+                Padding = PreviewTheme.Insets(this, 16, 8, 16, 6), BackColor = UiTheme.Card };
             TableLayoutPanel t = inputRows = new TableLayoutPanel();
             t.Dock = DockStyle.Fill;
             t.BackColor = UiTheme.Card;
@@ -465,11 +491,11 @@ namespace AzurLaneL2D
             t.RowCount = 3;
             t.Margin = new Padding(0);
             t.Padding = new Padding(0);
-            t.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 78F));
+            t.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, PreviewTheme.Px(this, 78)));
             t.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
             t.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-            t.RowStyles.Add(new RowStyle(SizeType.Absolute, 37F));
-            t.RowStyles.Add(new RowStyle(SizeType.Absolute, 37F));
+            t.RowStyles.Add(new RowStyle(SizeType.Absolute, PreviewTheme.Px(this, 37)));
+            t.RowStyles.Add(new RowStyle(SizeType.Absolute, PreviewTheme.Px(this, 37)));
             t.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
 
             Label l1 = new Label();
@@ -484,15 +510,15 @@ namespace AzurLaneL2D
             _txtInput.BackColor = Color.White;
             _txtInput.ForeColor = UiTheme.TextColor;
             _txtInput.Font = UiTheme.F(9F, FontStyle.Regular);
-            _txtInput.Margin = new Padding(3, 6, 6, 6);
+            _txtInput.Margin = PreviewTheme.Insets(this, 3, 6, 6, 6);
             FlowLayoutPanel inputButtons = new FlowLayoutPanel();
             inputButtons.AutoSize = true;
             inputButtons.WrapContents = false;
             inputButtons.BackColor = UiTheme.Card;
             inputButtons.Margin = new Padding(0);
             inputButtons.Padding = new Padding(0);
-            _btnChooseFile = UiTheme.MakeButton("\u9009\u62E9\u6587\u4EF6\u2026", false, 96, 31);
-            _btnChooseFolder = UiTheme.MakeButton("\u9009\u62E9\u6587\u4EF6\u5939\u2026", false, 96, 31);
+            _btnChooseFile = UiTheme.MakeButton("\u9009\u62E9\u6587\u4EF6\u2026", false, 96, 30);
+            _btnChooseFolder = UiTheme.MakeButton("\u9009\u62E9\u6587\u4EF6\u5939\u2026", false, 96, 30);
             _btnChooseFile.Click += BtnChooseFile_Click;
             _btnChooseFolder.Click += BtnChooseFolder_Click;
             inputButtons.Controls.Add(_btnChooseFile);
@@ -510,15 +536,16 @@ namespace AzurLaneL2D
             _txtOutput.BackColor = Color.White;
             _txtOutput.ForeColor = UiTheme.TextColor;
             _txtOutput.Font = UiTheme.F(9F, FontStyle.Regular);
-            _txtOutput.Margin = new Padding(3, 6, 6, 6);
+            _txtOutput.Margin = PreviewTheme.Insets(this, 3, 6, 6, 6);
             FlowLayoutPanel outputButtons = new FlowLayoutPanel();
             outputButtons.AutoSize = true;
             outputButtons.WrapContents = false;
+            outputButtons.Anchor = AnchorStyles.Right;
             outputButtons.BackColor = UiTheme.Card;
             outputButtons.Margin = new Padding(0);
             outputButtons.Padding = new Padding(0);
-            _btnBrowseOutput = UiTheme.MakeButton("选择目录", false, 96, 31);
-            _btnOpenOutput = UiTheme.MakeButton("打开目录", false, 96, 31);
+            _btnBrowseOutput = UiTheme.MakeButton("选择目录", false, 96, 30);
+            _btnOpenOutput = UiTheme.MakeButton("打开目录", false, 96, 30);
             _btnBrowseOutput.Click += BtnBrowseOutput_Click;
             _btnOpenOutput.Click += BtnOpenOutput_Click;
             outputButtons.Controls.Add(_btnBrowseOutput);
@@ -531,26 +558,26 @@ namespace AzurLaneL2D
             l3.Margin = new Padding(0);
             l3.ForeColor = UiTheme.TextColor;
             FlowLayoutPanel options = new FlowLayoutPanel();
-            options.Dock = DockStyle.Fill;
+            options.AutoSize = true;
+            options.Anchor = AnchorStyles.Left;
             options.WrapContents = false;
-            options.AutoScroll = true;
             options.BackColor = UiTheme.Card;
             options.Margin = new Padding(0);
             options.Padding = new Padding(0);
             _cboScope = new LightComboBox();
             _cboScope.DropDownStyle = ComboBoxStyle.DropDownList;
-            _cboScope.Width = 92;
             _cboScope.Font = UiTheme.F(9F, FontStyle.Regular);
-            _cboScope.Margin = new Padding(3, 2, 3, 0);
+            _cboScope.Margin = PreviewTheme.Insets(this, 3, 0, 3, 0);
             _cboScope.Items.AddRange(new object[] { "全部皮肤", "仅 Live2D" });
             _cboScope.SelectedIndexChanged += delegate { ApplyScopeState(); };
             _chkFaces = MakeOptionCheck("\u8868\u60C5\u5DEE\u5206");
             _cboGroup = new LightComboBox();
             _cboGroup.DropDownStyle = ComboBoxStyle.DropDownList;
-            _cboGroup.Width = 103;
             _cboGroup.Font = UiTheme.F(9F, FontStyle.Regular);
-            _cboGroup.Margin = new Padding(3, 2, 3, 0);
+            _cboGroup.Margin = PreviewTheme.Insets(this, 3, 0, 3, 0);
             _cboGroup.Items.AddRange(new object[] { "按模型名", "按容器路径", "按源文件名" });
+            _cboScope.Width = PreviewTheme.ComboWidth(_cboScope, 92);
+            _cboGroup.Width = PreviewTheme.ComboWidth(_cboGroup, 103);
             _chkSearchByName = MakeOptionCheck("同名关联");
             _chkOverwrite = MakeOptionCheck("覆盖已有");
             _chkBezier = MakeOptionCheck("\u5F3A\u5236\u8D1D\u585E\u5C14");
@@ -565,19 +592,19 @@ namespace AzurLaneL2D
             options.Controls.Add(_chkAnimationClip);
 
             FlowLayoutPanel actionButtons = new FlowLayoutPanel();
-            actionButtons.Dock = DockStyle.Fill;
+            actionButtons.Anchor = AnchorStyles.Right;
             actionButtons.FlowDirection = FlowDirection.RightToLeft;
             actionButtons.WrapContents = false;
             actionButtons.BackColor = UiTheme.Card;
             actionButtons.Margin = new Padding(0);
             actionButtons.Padding = new Padding(0);
-            _btnStart = UiTheme.MakeButton("开始解包", true, 124, 32);
-            _btnCancel = UiTheme.MakeButton("取消解包", false, 84, 32);
+            _btnStart = UiTheme.MakeButton("开始解包", true, 124, 30);
+            _btnCancel = UiTheme.MakeButton("取消解包", false, 84, 30);
             _btnStart.Click += BtnStart_Click;
             _btnCancel.Click += BtnCancel_Click;
             _btnCancel.Enabled = false;
-            _btnStart.Margin = new Padding(6, 2, 0, 0);
-            _btnCancel.Margin = new Padding(0, 2, 0, 0);
+            _btnStart.Margin = PreviewTheme.Insets(this, 6, 0, 0, 0);
+            _btnCancel.Margin = Padding.Empty;
             actionButtons.Controls.Add(_btnStart);
             outputButtons.Controls.Add(_btnCancel);
             outputButtons.Controls.SetChildIndex(_btnCancel, 0);
@@ -613,7 +640,8 @@ namespace AzurLaneL2D
             c.BackColor = UiTheme.Card;
             c.ForeColor = UiTheme.TextColor;
             c.Font = UiTheme.F(8.8F, FontStyle.Regular);
-            c.Margin = new Padding(4, 8, 0, 0);
+            c.Anchor = AnchorStyles.Left;
+            c.Margin = PreviewTheme.Insets(this, 5, 0, 3, 0);
             c.UseVisualStyleBackColor = true;
             return c;
         }
@@ -621,25 +649,25 @@ namespace AzurLaneL2D
         private Control BuildLeftModelsPanel()
         {
             var panel = new TableLayoutPanel { Dock = DockStyle.Fill, BackColor = UiTheme.Card,
-                ColumnCount = 1, RowCount = 4, Margin = Padding.Empty, Padding = new Padding(14, 10, 14, 0) };
+                ColumnCount = 1, RowCount = 4, Margin = Padding.Empty, Padding = PreviewTheme.Insets(this, 0, 10, 0, 0) };
             panel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            panel.RowStyles.Add(new RowStyle(SizeType.Absolute, 48));
+            panel.RowStyles.Add(new RowStyle(SizeType.Absolute, PreviewTheme.Px(this, 48)));
             panel.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-            panel.RowStyles.Add(new RowStyle(SizeType.Absolute, 40));
+            panel.RowStyles.Add(new RowStyle(SizeType.Absolute, PreviewTheme.Px(this, 40)));
             panel.RowStyles.Add(new RowStyle(SizeType.Absolute, 0));
 
-            var bar = new TableLayoutPanel { Dock = DockStyle.Fill, Margin = Padding.Empty, ColumnCount = 5,
-                RowCount = 1, Padding = new Padding(0, 0, 0, 9) };
+            var bar = new TableLayoutPanel { Dock = DockStyle.Fill, Margin = PreviewTheme.Insets(this, 14, 0, 14, 0), ColumnCount = 5,
+                RowCount = 1, Padding = PreviewTheme.Insets(this, 0, 0, 0, 9) };
             bar.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             bar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             bar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             bar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            bar.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 112));
+            bar.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute));
             bar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             var title = new Label { Text = "皮肤库", Font = UiTheme.F(12, FontStyle.Bold), AutoSize = true,
                 Anchor = AnchorStyles.Left, ForeColor = UiTheme.TextColor, Margin = Padding.Empty };
             _lblModelCount = new Label { Text = "0", AutoSize = true, Anchor = AnchorStyles.Left,
-                Margin = new Padding(5, 2, 12, 0), ForeColor = UiTheme.Accent, Font = UiTheme.F(9.5f, FontStyle.Bold) };
+                Margin = PreviewTheme.Insets(this, 5, 2, 12, 0), ForeColor = UiTheme.Accent, Font = UiTheme.F(9.5f, FontStyle.Bold) };
             _txtSearch = new TextBox { ForeColor = UiTheme.TextColor, Font = UiTheme.F(9.5f, FontStyle.Regular),
                 AccessibleName = wiki.Available ? "搜索资源名、舰船、皮肤或标签" : "搜索资源名、舰船或皮肤" };
             _txtSearch.TextChanged += delegate { PopulateModelList(); };
@@ -647,9 +675,12 @@ namespace AzurLaneL2D
             _typeFilter.Anchor = AnchorStyles.Left | AnchorStyles.Right;
             _typeFilter.AccessibleName = "筛选皮肤类型";
             foreach (string kind in GalleryKinds) if (kind != null) _typeFilter.Items.Add(kind);
+            _typeFilter.Font = Font;
+            _typeFilter.Margin = PreviewTheme.Insets(this, 3, 0, 3, 0);
+            bar.ColumnStyles[3].Width = PreviewTheme.ComboWidth(_typeFilter, 106) + _typeFilter.Margin.Horizontal;
             _typeFilter.SelectedIndex = 0;
             _typeFilter.SelectedIndexChanged += delegate { PopulateModelList(); };
-            _btnRefresh = UiTheme.MakeButton("刷新", false, 64, 32);
+            _btnRefresh = UiTheme.MakeButton("刷新", false, 64, 30);
             _btnRefresh.Anchor = AnchorStyles.Right;
             _btnRefresh.Click += BtnRefresh_Click;
             bar.Controls.Add(title, 0, 0);
@@ -662,12 +693,12 @@ namespace AzurLaneL2D
                 HideSelection = false, MultiSelect = false, BorderStyle = BorderStyle.None, BackColor = UiTheme.Card,
                 ForeColor = UiTheme.TextColor, Font = UiTheme.F(9.5f, FontStyle.Regular), Margin = Padding.Empty,
                 ShowItemToolTips = true, UseCompatibleStateImageBehavior = false, HeaderStyle = ColumnHeaderStyle.Nonclickable };
-            _lvModels.Columns.Add("舰船 / 皮肤", 230);
-            _lvModels.Columns.Add("类型", 90);
-            _lvModels.Columns.Add("资源名", 160);
-            _lvModels.Columns.Add("动作组", 60, HorizontalAlignment.Right);
-            _lvModels.Columns.Add("贴图", 50, HorizontalAlignment.Right);
-            _lvModels.Columns.Add("大小", 86, HorizontalAlignment.Right);
+            _lvModels.Columns.Add("舰船 / 皮肤", PreviewTheme.Px(this, 230));
+            _lvModels.Columns.Add("类型", PreviewTheme.Px(this, 90));
+            _lvModels.Columns.Add("资源名", PreviewTheme.Px(this, 160));
+            _lvModels.Columns.Add("动作组", PreviewTheme.Px(this, 60), HorizontalAlignment.Right);
+            _lvModels.Columns.Add("贴图", PreviewTheme.Px(this, 50), HorizontalAlignment.Right);
+            _lvModels.Columns.Add("大小", PreviewTheme.Px(this, 86), HorizontalAlignment.Right);
             var rowHeight = new ImageList { ImageSize = new Size(1, Math.Max(24, PreviewTheme.Px(this, 31))) };
             _lvModels.SmallImageList = rowHeight;
             _lvModels.Disposed += delegate { rowHeight.Dispose(); };
@@ -694,58 +725,41 @@ namespace AzurLaneL2D
             listHost.Controls.Add(_lvModels);
             var galleryBar=GalleryBar(listHost);
             panel.Controls.Add(bar, 0, 0);
-            var area=new TableLayoutPanel { Dock=DockStyle.Fill, ColumnCount=1, RowCount=2, Margin=Padding.Empty };
-            area.RowStyles.Add(new RowStyle(SizeType.Absolute,36));
+            var area=new TableLayoutPanel { Dock=DockStyle.Fill, ColumnCount=1, RowCount=2, Margin=bar.Margin };
+            area.RowStyles.Add(new RowStyle(SizeType.Absolute, PreviewTheme.Px(this, 38)));
             area.RowStyles.Add(new RowStyle(SizeType.Percent,100));
             area.Controls.Add(galleryBar,0,0);
             area.Controls.Add(listHost,0,1);
             panel.Controls.Add(area, 0, 1);
-            var footer = new Panel { Dock = DockStyle.Fill, Margin = Padding.Empty, Padding = new Padding(4, 5, 0, 5) };
-            _btnDelete.Dock = _btnMultiPreview.Dock = DockStyle.Right;
+            footer.Dock = DockStyle.Fill;
+            footer.Margin = Padding.Empty;
+            footer.Padding = PreviewTheme.Insets(this, 14, 5, 14, 5);
+            _btnDelete.Dock = allButton.Dock = DockStyle.Right;
             ((ThemedButton)_btnDelete).Danger = true;
-            _btnDelete.Width = 112;
-            _btnMultiPreview.Click += MultiPreview;
-            _btnMultiPreview.Visible = false;
             batchTransition = new StateTransition(footer, 160);
-            batchTransition.Changed += delegate {
-                ((ThemedButton)allButton).Reveal = ((ThemedButton)_btnMultiPreview).Reveal = batchTransition.Active;
-                allButton.Invalidate();
-                _btnMultiPreview.Invalidate();
-            };
+            batchTransition.Changed += UpdateFooterColor;
+            UpdateFooterColor();
             footer.Paint += delegate(object sender, PaintEventArgs e) {
                 float t = batchTransition.Active;
                 if (t <= 0) return;
-                Color accent = _config.GalleryDark ? PreviewTheme.AccentLight : PreviewTheme.Accent;
-                using (Brush bg = new SolidBrush(Color.FromArgb((int)(30 * t), accent)))
-                    e.Graphics.FillRectangle(bg, footer.ClientRectangle);
-                using (Brush line = new SolidBrush(Color.FromArgb((int)(200 * t), accent)))
+                using (Brush line = new SolidBrush(Color.FromArgb((int)(200 * t), FooterAccent)))
                     e.Graphics.FillRectangle(line, 0, 0, footer.Width, 1);
-                if (gallery.Batch == null) return;
-                int width = Math.Min(PreviewTheme.Px(footer, 98), allButton.Left - 8);
-                if (width <= 0) return;
-                var pill = new Rectangle(4, footer.Padding.Top, width, footer.Height - footer.Padding.Vertical);
-                PreviewTheme.Box(e.Graphics, pill, pill.Height / 2, PreviewTheme.LerpColor(footer.BackColor, PreviewTheme.Accent, t), Color.Empty, 0);
-                TextRenderer.DrawText(e.Graphics, "已选 " + gallery.Batch.Count + " 项", Font, pill, Color.White,
-                    PreviewTheme.LabelFlags | TextFormatFlags.HorizontalCenter);
             };
             _btnDelete.Click += BtnDelete_Click;
             _tip.SetToolTip(_btnDelete, "删除选中皮肤的解包资源（Delete）");
-            batchButton.Dock = allButton.Dock = DockStyle.Right;
-            batchButton.Width = 82;
-            Action focusGallery = delegate { if (gallery.Visible) gallery.Focus(); else _lvModels.Focus(); };
-            batchButton.Click += delegate { SetBatch(gallery.Batch == null); focusGallery(); };
-            allButton.Click += delegate { ToggleAll(); focusGallery(); };
-            _tip.SetToolTip(batchButton, "批量勾选皮肤，Esc 退出。也可按住 Ctrl 单击开始勾选。");
+            allButton.Click += delegate {
+                ToggleAll();
+                if (gallery.Visible) gallery.Focus(); else _lvModels.Focus();
+            };
             _tip.SetToolTip(allButton, "仅选择当前筛选结果（Ctrl+A）");
             footer.Controls.Add(galleryHint);
             footer.Controls.Add(allButton);
-            footer.Controls.Add(_btnMultiPreview);
-            footer.Controls.Add(batchButton);
+            footer.Controls.Add(new Panel { Dock = DockStyle.Right, Width = PreviewTheme.Px(this, 8), BackColor = Color.Transparent });
             footer.Controls.Add(_btnDelete);
             panel.Controls.Add(footer, 0, 2);
 
             Control logPanel = BuildLogPanel();
-            logPanel.Margin = new Padding(0, 0, 0, 12);
+            logPanel.Margin = PreviewTheme.Insets(this, 14, 0, 14, 12);
             logPanel.Visible = false;
             _logToggle.Click += delegate
             {
@@ -758,6 +772,21 @@ namespace AzurLaneL2D
             panel.Controls.Add(logPanel, 0, 3);
 
             return panel;
+        }
+
+        private Color FooterAccent
+        {
+            get { return _config.GalleryDark ? PreviewTheme.AccentLight : PreviewTheme.Accent; }
+        }
+
+        private void UpdateFooterColor()
+        {
+            float t = batchTransition.Active;
+            Color baseBg = _config.GalleryDark ? Color.FromArgb(24, 41, 63) : UiTheme.Card;
+            footer.BackColor = PreviewTheme.LerpColor(baseBg, FooterAccent, (30f / 255f) * t);
+            ((ThemedButton)allButton).Reveal = t;
+            // The buttons clear their own corners using the parent's current color.
+            footer.Invalidate(true);
         }
 
         protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
@@ -836,17 +865,22 @@ namespace AzurLaneL2D
         private Control BuildDetailsPanel()
         {
             var panel = new TableLayoutPanel { Dock = DockStyle.Fill, BackColor = UiTheme.Card,
-                Padding = new Padding(16, 12, 16, 14), Margin = Padding.Empty, ColumnCount = 1, RowCount = 8 };
+                Padding = PreviewTheme.Insets(this, 16, 12, 16, 14), Margin = Padding.Empty, ColumnCount = 1, RowCount = 8 };
             panel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            foreach (int height in new[] { 32, 31, 24, 0, 24, 26, 44, 34 })
-                panel.RowStyles.Add(height == 0 ? new RowStyle(SizeType.Percent, 100) : new RowStyle(SizeType.Absolute, height));
-            var header = new Panel { Dock = DockStyle.Fill, Margin = Padding.Empty };
+            foreach (int height in new[] { 36, 31, 24, 0, 24, 26, 44, 34 })
+                panel.RowStyles.Add(height == 0 ? new RowStyle(SizeType.Percent, 100) : new RowStyle(SizeType.Absolute, PreviewTheme.Px(this, height)));
+            var header = new TableLayoutPanel { Dock = DockStyle.Fill, Margin = Padding.Empty, ColumnCount = 2, RowCount = 1 };
+            header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            header.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            header.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             var title = DetailLabel(10, FontStyle.Bold, UiTheme.Muted);
             title.Text = "资源详情";
             _variant.DropDownStyle = ComboBoxStyle.DropDownList;
             _variant.Items.AddRange(new object[] { "Live2D", "动态立绘" });
-            _variant.Dock = DockStyle.Right;
-            _variant.Width = 112;
+            _variant.Anchor = AnchorStyles.Right;
+            _variant.Margin = Padding.Empty;
+            _variant.Font = Font;
+            _variant.Width = PreviewTheme.ComboWidth(_variant, 112);
             _variant.Visible = false;
             _variant.SelectionChangeCommitted += delegate { UpdateDetails(); };
             header.Controls.Add(title);
@@ -856,10 +890,10 @@ namespace AzurLaneL2D
             _lblDetailPath = DetailLabel(8.5f, FontStyle.Regular, UiTheme.Muted);
             _lblThumbCaption = DetailLabel(8.5f, FontStyle.Regular, UiTheme.Muted);
             _lblDetailInfo = DetailLabel(9, FontStyle.Regular, UiTheme.TextColor);
-            _lblDetailInfo.Padding = new Padding(10, 0, 0, 0);
+            _lblDetailInfo.Padding = PreviewTheme.Insets(this, 10, 0, 0, 0);
 
             var imageRow = new TableLayoutPanel { ColumnCount = 2, RowCount = 1, Dock = DockStyle.Fill,
-                Margin = new Padding(0, 8, 0, 4), BackColor = Color.FromArgb(242, 247, 252), Padding = new Padding(8) };
+                Margin = PreviewTheme.Insets(this, 0, 8, 0, 4), BackColor = Color.FromArgb(242, 247, 252), Padding = new Padding(PreviewTheme.Px(this, 8)) };
             imageRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 46));
             imageRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 54));
             imageRow.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
@@ -875,7 +909,7 @@ namespace AzurLaneL2D
 
             _btnPreview = UiTheme.MakeButton("打开预览", true, 100, 36);
             _btnPreview.Dock = DockStyle.Fill;
-            _btnPreview.Margin = new Padding(0, 3, 0, 5);
+            _btnPreview.Margin = PreviewTheme.Insets(this, 0, 3, 0, 5);
             _btnPreview.Click += BtnPreview_Click;
             var buttons = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, Margin = Padding.Empty };
             buttons.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
@@ -884,8 +918,8 @@ namespace AzurLaneL2D
             _btnOpenModelFolder = UiTheme.MakeButton("打开资源文件夹", false, 120, 30);
             _btnCopyJson = UiTheme.MakeButton("复制文件路径", false, 112, 30);
             _btnOpenModelFolder.Dock = _btnCopyJson.Dock = DockStyle.Fill;
-            _btnOpenModelFolder.Margin = new Padding(0, 2, 4, 0);
-            _btnCopyJson.Margin = new Padding(4, 2, 0, 0);
+            _btnOpenModelFolder.Margin = PreviewTheme.Insets(this, 0, 2, 4, 0);
+            _btnCopyJson.Margin = PreviewTheme.Insets(this, 4, 2, 0, 0);
             _btnOpenModelFolder.Click += BtnOpenModelFolder_Click;
             _btnCopyJson.Click += BtnCopyJson_Click;
             buttons.Controls.Add(_btnOpenModelFolder, 0, 0);
@@ -909,7 +943,7 @@ namespace AzurLaneL2D
 
         private Control BuildLogPanel()
         {
-            var g = new Panel { BackColor = UiTheme.LogBg, Padding = new Padding(12, 8, 8, 6), Dock = DockStyle.Fill };
+            var g = new Panel { BackColor = UiTheme.LogBg, Padding = PreviewTheme.Insets(this, 12, 8, 8, 6), Dock = DockStyle.Fill };
             _txtLog = new TextBox();
             _txtLog.Dock = DockStyle.Fill;
             _txtLog.Multiline = true;
@@ -948,18 +982,18 @@ namespace AzurLaneL2D
             _lblStatus.ForeColor = UiTheme.Muted;
             _lblStatus.BackColor = UiTheme.Card;
             _lblStatus.Font = UiTheme.F(8.5F, FontStyle.Regular);
-            _lblStatus.Margin = new Padding(14, 0, 0, 0);
+            _lblStatus.Margin = PreviewTheme.Insets(this, 14, 0, 0, 0);
             _lblStatus.Padding = new Padding(0);
             _progress = new ProgressBar();
             _progress.Anchor = AnchorStyles.Right;
-            _progress.Size = new Size(160, 8);
+            _progress.Size = new Size(PreviewTheme.Px(this, 160), PreviewTheme.Px(this, 8));
             _progress.Style = ProgressBarStyle.Blocks;
             _progress.Visible = false;
-            _progress.Margin = new Padding(0, 7, 14, 7);
+            _progress.Margin = PreviewTheme.Insets(this, 0, 7, 14, 7);
             strip.Controls.Add(_lblStatus, 0, 0);
             strip.Controls.Add(_progress, 1, 0);
             _logToggle.Anchor = AnchorStyles.Right;
-            _logToggle.Margin = new Padding(8, 0, 14, 0);
+            _logToggle.Margin = PreviewTheme.Insets(this, 8, 0, 14, 0);
             strip.Controls.Add(_logToggle, 2, 0);
             return strip;
         }
@@ -1040,7 +1074,6 @@ namespace AzurLaneL2D
             if (_btnSettings != null) _btnSettings.Enabled = !_busy;
             if (_btnFind != null) _btnFind.Enabled = !_busy && !_scanning;
             if (_btnRefresh != null) _btnRefresh.Enabled = !_busy && !_scanning;
-            if (_btnPreview != null) _btnPreview.Enabled = _selectedModel != null && !_busy;
             if (_btnOpenModelFolder != null) _btnOpenModelFolder.Enabled = _selectedModel != null;
             if (_btnCopyJson != null) _btnCopyJson.Enabled = _selectedModel != null;
         }
@@ -1147,8 +1180,8 @@ namespace AzurLaneL2D
             base.OnShown(e);
             try
             {
-                _split.Panel1MinSize = Math.Min(PreviewTheme.Px(this, 420), _split.Width / 2);
-                _split.Panel2MinSize = Math.Min(PreviewTheme.Px(this, 305), _split.Width / 2 - _split.SplitterWidth);
+                _split.Panel1MinSize = PreviewTheme.Px(this, 550);
+                _split.Panel2MinSize = PreviewTheme.Px(this, 305);
                 int desired = (int)(_split.Width * 0.64);
                 int max = _split.Width - _split.Panel2MinSize - _split.SplitterWidth;
                 if (max < _split.Panel1MinSize) max = _split.Panel1MinSize;
@@ -1391,6 +1424,7 @@ namespace AzurLaneL2D
 
         private void OpenResult(ModelInfo model)
         {
+            if (gallery.Batch != null) SetBatch(false);
             if (!_lvModels.Items.Cast<ListViewItem>().Any(row=>row.Tag==model))
             {
                 ResetGallery();
@@ -1620,7 +1654,9 @@ namespace AzurLaneL2D
                 int shown = _lvModels.Items.Count;
                 _lblModelCount.Text = shown == total ? total.ToString() : shown + "/" + total;
                 _emptyList.Text = total == 0 ? "选择输出目录或自动查找皮肤" : "没有匹配项，请调整搜索词或类型";
-                _emptyList.Visible = shown == 0;
+                SyncViewVisibility();
+                BindGallery();
+                if (gallery.Batch != null && gallery.Batch.Count == 1) toSelect = gallery.Batch.First();
                 if (toSelect != null)
                 {
                     foreach (ListViewItem it in _lvModels.Items)
@@ -1653,7 +1689,9 @@ namespace AzurLaneL2D
                 _updatingList = false;
             }
             SelectVariant(previous);
-            BindGallery();
+            gallery.Locate(_selectedModel, restoreTop);
+            if (_libraryRoot != null) restorePath = restoreTop = null;
+            else if (_lvModels.Items.Count == 0 && restorePath == null) restoreTop = null;
             LvModels_Resize(null, EventArgs.Empty);
             UpdateDetails();
             UpdateButtonsState();
@@ -1662,6 +1700,9 @@ namespace AzurLaneL2D
         private void LvModels_SelectedIndexChanged(object sender, EventArgs e)
         {
             if (_updatingList) return;
+            // Native list focus can move independently of the sole checked skin.
+            if (gallery.Batch != null && gallery.Batch.Count == 1 &&
+                (_lvModels.SelectedItems.Count == 0 || !gallery.Batch.Contains((ModelInfo)_lvModels.SelectedItems[0].Tag))) return;
             if (_lvModels.SelectedItems.Count == 0)
             {
                 _selectedModel = null;
@@ -1723,6 +1764,46 @@ namespace AzurLaneL2D
             }
         }
 
+        private void UpdatePreviewAction(int checkedCount)
+        {
+            if (_btnPreview == null) return;
+            ModelInfo m = ActiveModel;
+            string label, tip;
+            if (checkedCount > 1)
+            {
+                label = "同时预览 " + checkedCount + " 个";
+                tip = "同时在独立窗口打开已勾选的 " + checkedCount + " 个皮肤预览。";
+            }
+            else if (m == null)
+            {
+                label = "打开预览";
+                tip = "";
+            }
+            else if (_selectedModel.IsDual)
+            {
+                label = "预览双形态  ·  " + m.KindLabel;
+                tip = "在预览窗口顶部可切换另一形态。";
+            }
+            else if (m.Kind == "live2d")
+            {
+                label = "预览 Live2D";
+                tip = "按住 Shift 打开沉浸预览。左键互动，左键拖动平移，滚轮缩放。";
+            }
+            else if (m.Kind == "spine")
+            {
+                label = "预览动态立绘";
+                tip = "在独立窗口播放 Spine 动画，可切换动作、暂停、拖动和缩放。";
+            }
+            else
+            {
+                label = m.Kind == "face" ? "预览表情差分" : "预览静态立绘";
+                tip = "内置预览原图，滚轮缩放，双击复位。按住 Shift 点击可尝试用系统默认程序打开。";
+            }
+            _btnPreview.Text = label;
+            _btnPreview.Enabled = !_busy && (checkedCount > 1 || m != null);
+            _tip.SetToolTip(_btnPreview, tip);
+        }
+
         private void UpdateDetails()
         {
             ModelInfo m = ActiveModel;
@@ -1735,7 +1816,6 @@ namespace AzurLaneL2D
                 _lblDetailPath.Text = "";
                 _lblDetailInfo.Text = "";
                 _lblThumbCaption.Text = "\u8D44\u6E90\u9884\u89C8";
-                _btnPreview.Text = "打开预览";
                 _btnCopyJson.Text = "复制文件路径";
                 SetPicture(null);
                 _tip.SetToolTip(_lblDetailName, "");
@@ -1765,35 +1845,24 @@ namespace AzurLaneL2D
                                       "动作  " + m.MotionCount + "\n" +
                                       "贴图  " + m.TextureCount + " 张\n" +
                                       "大小  " + size;
-                _btnPreview.Text = "预览 Live2D";
                 _btnCopyJson.Text = "\u590D\u5236 JSON \u8DEF\u5F84";
                 _lblThumbCaption.Text = "Live2D 图集贴图";
-                _tip.SetToolTip(_btnPreview, "按住 Shift 打开沉浸预览。左键互动，左键拖动平移，滚轮缩放。");
             }
             else if (m.Kind == "spine")
             {
                 _lblDetailInfo.Text = "动态立绘 · Spine\n" +
                                       "贴图  " + m.TextureCount + " 张\n" +
                                       dimensions + "\n" + size;
-                _btnPreview.Text = "预览动态立绘";
                 _btnCopyJson.Text = "\u590D\u5236\u9AA8\u67B6\u8DEF\u5F84";
                 _lblThumbCaption.Text = "Spine 图集贴图";
-                _tip.SetToolTip(_btnPreview, "在独立窗口播放 Spine 动画，可切换动作、暂停、拖动和缩放。");
             }
             else
             {
                 _lblDetailInfo.Text = m.KindLabel + "\n" + dimensions + "\n" + size;
-                _btnPreview.Text = m.Kind == "face" ? "预览表情差分" : "预览静态立绘";
                 _btnCopyJson.Text = "\u590D\u5236\u56FE\u7247\u8DEF\u5F84";
                 _lblThumbCaption.Text = m.Kind == "face"
                     ? "\u8868\u60C5\u5DEE\u5206\u9884\u89C8"
                     : "\u9759\u6001\u7ACB\u7ED8\u9884\u89C8";
-                _tip.SetToolTip(_btnPreview, "内置预览原图，滚轮缩放，双击复位。按住 Shift 点击可尝试用系统默认程序打开。");
-            }
-            if (plus)
-            {
-                _btnPreview.Text = "预览双形态  ·  " + m.KindLabel;
-                _tip.SetToolTip(_btnPreview, "在预览窗口顶部可切换另一形态。");
             }
             LoadThumbnail(m);
             _tip.SetToolTip(_lblDetailName, (m.DisplayName ?? "") + "\n" + m.JsonPath);
@@ -1872,8 +1941,10 @@ namespace AzurLaneL2D
 
         private void BtnPreview_Click(object sender, EventArgs e)
         {
+            if (_busy) return;
+            if (gallery.Batch != null && gallery.Batch.Count > 1) { MultiPreview(); return; }
             var selected = ActiveModel;
-            if (_busy || selected == null) return;
+            if (selected == null) return;
             try
             {
                 if (selected.Kind != "live2d" && selected.Kind != "spine")
@@ -1924,9 +1995,8 @@ namespace AzurLaneL2D
             return model.IsDual || model.Kind == "live2d" || model.Kind == "spine";
         }
 
-        private void MultiPreview(object sender, EventArgs e)
+        private void MultiPreview()
         {
-            if (_busy || gallery.Batch == null || gallery.Batch.Count == 0) return;
             var models = _lvModels.Items.Cast<ListViewItem>().Select(row => (ModelInfo)row.Tag)
                 .Where(gallery.Batch.Contains).ToList();
             int dynamicCount = models.Count(DynamicCard);
@@ -2024,26 +2094,25 @@ namespace AzurLaneL2D
                 Text = "删除已解包资源";
                 prefix = Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
                 Font = UiTheme.F(9.5f, FontStyle.Regular);
-                AutoScaleDimensions = new SizeF(96, 96);
-                AutoScaleMode = AutoScaleMode.Dpi;
-                ClientSize = new Size(698, models.Length > 5 ? 420 : 330);
                 StartPosition = FormStartPosition.CenterParent;
                 FormBorderStyle = FormBorderStyle.FixedDialog;
                 MinimizeBox = MaximizeBox = ShowInTaskbar = ShowIcon = false;
+                int height = models.Length > 5 ? 420 : 330;
+                UiTheme.FitWindow(this, 698, height, 698, 330, false);
                 bool dark = owner._config.GalleryDark;
                 BackColor = dark ? UiTheme.Header : UiTheme.Bg;
                 ForeColor = list.ForeColor = dark ? Color.AliceBlue : UiTheme.TextColor;
                 list.BackColor = dark ? Color.FromArgb(28, 49, 72) : UiTheme.Card;
                 note.ForeColor = dark ? Color.LightSteelBlue : UiTheme.Muted;
-                var layout = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(20, 18, 20, 14),
+                var layout = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = PreviewTheme.Insets(this, 20, 18, 20, 14),
                     ColumnCount = 1, RowCount = 4 };
                 layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-                layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 38));
-                layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 68));
+                layout.RowStyles.Add(new RowStyle(SizeType.Absolute, PreviewTheme.Px(this, 38)));
+                layout.RowStyles.Add(new RowStyle(SizeType.Absolute, PreviewTheme.Px(this, 68)));
                 layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-                layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 54));
+                layout.RowStyles.Add(new RowStyle(SizeType.Absolute, PreviewTheme.Px(this, 54)));
                 var buttons = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.RightToLeft,
-                    Padding = new Padding(0, 12, 0, 0), WrapContents = false };
+                    Padding = PreviewTheme.Insets(this, 0, 12, 0, 0), WrapContents = false };
                 confirm.Enabled = false;
                 confirm.BackColor = Color.FromArgb(191, 53, 68);
                 confirm.FlatAppearance.MouseOverBackColor = Color.FromArgb(163, 36, 54);
@@ -2127,7 +2196,7 @@ namespace AzurLaneL2D
                 list.EndUpdate();
                 list.AutoResizeColumns(ColumnHeaderAutoResizeStyle.ColumnContent);
                 for (int i = 0; i < 3; i++)
-                    list.Columns[i].Width = Math.Max(list.Columns[i].Width + 12, PreviewTheme.Px(this, new[] { 176, 112, 330 }[i]));
+                    list.Columns[i].Width = Math.Max(list.Columns[i].Width + PreviewTheme.Px(this, 12), PreviewTheme.Px(this, new[] { 176, 112, 330 }[i]));
                 confirm.Enabled = count > 0;
                 if (count == 0) cancel.Text = "关闭";
             }
@@ -2306,36 +2375,36 @@ namespace AzurLaneL2D
             Text = "\u8BBE\u7F6E";
             BackColor = UiTheme.Card;
             Font = UiTheme.F(9F, FontStyle.Regular);
-            AutoScaleDimensions = new SizeF(96F, 96F);
-            AutoScaleMode = AutoScaleMode.Dpi;
-            ClientSize = new Size(740, 468);
             FormBorderStyle = FormBorderStyle.FixedDialog;
             StartPosition = FormStartPosition.CenterParent;
             MaximizeBox = false;
             MinimizeBox = false;
             ShowInTaskbar = false;
 
+            UiTheme.FitWindow(this, 740, 468, 740, 468, false);
             TableLayoutPanel t = new TableLayoutPanel();
             t.Dock = DockStyle.Fill;
             t.BackColor = UiTheme.Card;
             t.ColumnCount = 3;
             t.RowCount = 11;
-            t.Padding = new Padding(18, 16, 18, 12);
+            t.Padding = PreviewTheme.Insets(this, 18, 16, 18, 12);
             t.Margin = new Padding(0);
-            t.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 130F));
+            int labelWidth = Math.Max(TextRenderer.MeasureText("AssetStudioModCLI", Font).Width,
+                TextRenderer.MeasureText("Waifu2x 引擎", Font).Width);
+            t.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, labelWidth + PreviewTheme.Px(this, 12)));
             t.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
             t.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-            t.RowStyles.Add(new RowStyle(SizeType.Absolute, 38F));
+            t.RowStyles.Add(new RowStyle(SizeType.Absolute, PreviewTheme.Px(this, 38)));
             t.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
-            t.RowStyles.Add(new RowStyle(SizeType.Absolute, 40F));
-            t.RowStyles.Add(new RowStyle(SizeType.Absolute, 38F));
-            t.RowStyles.Add(new RowStyle(SizeType.Absolute, 38F));
-            t.RowStyles.Add(new RowStyle(SizeType.Absolute, 44F));
-            t.RowStyles.Add(new RowStyle(SizeType.Absolute, 38F));
-            t.RowStyles.Add(new RowStyle(SizeType.Absolute, 37F));
-            t.RowStyles.Add(new RowStyle(SizeType.Absolute, 34F));
-            t.RowStyles.Add(new RowStyle(SizeType.Absolute, 34F));
-            t.RowStyles.Add(new RowStyle(SizeType.Absolute, 38F));
+            t.RowStyles.Add(new RowStyle(SizeType.Absolute, PreviewTheme.Px(this, 40)));
+            t.RowStyles.Add(new RowStyle(SizeType.Absolute, PreviewTheme.Px(this, 38)));
+            t.RowStyles.Add(new RowStyle(SizeType.Absolute, PreviewTheme.Px(this, 38)));
+            t.RowStyles.Add(new RowStyle(SizeType.Absolute, PreviewTheme.Px(this, 44)));
+            t.RowStyles.Add(new RowStyle(SizeType.Absolute, PreviewTheme.Px(this, 38)));
+            t.RowStyles.Add(new RowStyle(SizeType.Absolute, PreviewTheme.Px(this, 37)));
+            t.RowStyles.Add(new RowStyle(SizeType.Absolute, PreviewTheme.Px(this, 34)));
+            t.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            t.RowStyles.Add(new RowStyle(SizeType.Absolute, PreviewTheme.Px(this, 38)));
 
             Label l1 = new Label();
             l1.Text = "AssetStudioModCLI";
@@ -2347,7 +2416,7 @@ namespace AzurLaneL2D
             _txtCli.Dock = DockStyle.Fill;
             _txtCli.BorderStyle = BorderStyle.FixedSingle;
             _txtCli.Font = UiTheme.F(9F, FontStyle.Regular);
-            _txtCli.Margin = new Padding(3, 7, 6, 7);
+            _txtCli.Margin = PreviewTheme.Insets(this, 3, 7, 6, 7);
             _txtCli.Text = CliPath;
             FlowLayoutPanel cliButtons = new FlowLayoutPanel();
             cliButtons.AutoSize = true;
@@ -2378,7 +2447,7 @@ namespace AzurLaneL2D
             hint.Dock = DockStyle.Fill;
             hint.ForeColor = UiTheme.Muted;
             hint.Font = UiTheme.F(8.3F, FontStyle.Regular);
-            hint.Margin = new Padding(0, 2, 0, 0);
+            hint.Margin = PreviewTheme.Insets(this, 0, 2, 0, 0);
             hint.TextAlign = ContentAlignment.MiddleLeft;
 
             FlowLayoutPanel bottom = new FlowLayoutPanel();
@@ -2390,8 +2459,8 @@ namespace AzurLaneL2D
             bottom.Padding = new Padding(0);
             Button btnOk = UiTheme.MakeButton("\u786E\u5B9A", true, 88, 30);
             Button btnCancel = UiTheme.MakeButton("\u53D6\u6D88", false, 78, 30);
-            btnOk.Margin = new Padding(8, 3, 0, 0);
-            btnCancel.Margin = new Padding(0, 3, 0, 0);
+            btnOk.Margin = PreviewTheme.Insets(this, 8, 3, 0, 0);
+            btnCancel.Margin = PreviewTheme.Insets(this, 0, 3, 0, 0);
             bottom.Controls.Add(btnOk);
             bottom.Controls.Add(btnCancel);
             btnCancel.Click += delegate { DialogResult = DialogResult.Cancel; Close(); };
@@ -2401,6 +2470,7 @@ namespace AzurLaneL2D
 
             t.Controls.Add(l1, 0, 0);
             t.Controls.Add(_txtCli, 1, 0);
+            cliButtons.Anchor = AnchorStyles.Left;
             t.Controls.Add(cliButtons, 2, 0);
             t.Controls.Add(hint, 0, 1);
             t.SetColumnSpan(hint, 3);
@@ -2425,7 +2495,7 @@ namespace AzurLaneL2D
             var address = new TextBox { Name = "WaifuDownload", AccessibleName = "Waifu2x Windows 下载网址",
                 ReadOnly = true, Multiline = true, WordWrap = true, BorderStyle = BorderStyle.None,
                 BackColor = UiTheme.Card, ForeColor = UiTheme.TextColor, Dock = DockStyle.Fill,
-                Margin = new Padding(3, 2, 3, 0), Text = ExperimentalAi.DownloadUrl };
+                Margin = PreviewTheme.Insets(this, 3, 2, 3, 0), Text = ExperimentalAi.DownloadUrl };
             var copyUrl = UiTheme.MakeButton("复制网址", false, 120, 28);
             copyUrl.Name = "WaifuCopy";
             copyUrl.Click += delegate {
@@ -2459,6 +2529,7 @@ namespace AzurLaneL2D
             };
             clear.Click += delegate { engine.Clear(); };
             tools.Controls.AddRange(new Control[] { browse, clear });
+            tools.Anchor = copyUrl.Anchor = AnchorStyles.Left;
             t.Controls.Add(tools, 2, 6);
             var note = new Label { Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft,
                 ForeColor = UiTheme.Muted, Margin = Padding.Empty };
@@ -2480,7 +2551,7 @@ namespace AzurLaneL2D
             imageSearch.Checked = config.ExperimentalImageSearch;
             t.Controls.Add(imageSearch, 0, 8);
             t.SetColumnSpan(imageSearch, 3);
-            var imageNote = new Label { Dock = DockStyle.Fill, ForeColor = UiTheme.Muted,
+            var imageNote = new Label { Dock = DockStyle.Fill, AutoSize = true, MinimumSize = new Size(0, PreviewTheme.Px(this, 34)), ForeColor = UiTheme.Muted,
                 TextAlign = ContentAlignment.MiddleLeft, Margin = Padding.Empty };
             t.Controls.Add(imageNote, 0, 9);
             t.SetColumnSpan(imageNote, 3);
@@ -2578,15 +2649,13 @@ namespace AzurLaneL2D
             Text = "\u4F7F\u7528\u8BF4\u660E";
             BackColor = UiTheme.Card;
             Font = UiTheme.F(9F, FontStyle.Regular);
-            AutoScaleDimensions = new SizeF(96F, 96F);
-            AutoScaleMode = AutoScaleMode.Dpi;
-            ClientSize = new Size(780, 600);
             FormBorderStyle = FormBorderStyle.FixedDialog;
             StartPosition = FormStartPosition.CenterParent;
             MaximizeBox = false;
             MinimizeBox = false;
             ShowInTaskbar = false;
 
+            UiTheme.FitWindow(this, 780, 600, 400, 200, false);
             TableLayoutPanel root = new TableLayoutPanel();
             root.Dock = DockStyle.Fill;
             root.BackColor = UiTheme.Card;
@@ -2596,7 +2665,7 @@ namespace AzurLaneL2D
             root.Padding = new Padding(0);
             root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
             root.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
-            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 48F));
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, PreviewTheme.Px(this, 48)));
 
             TextBox tb = new TextBox();
             tb.Multiline = true;
@@ -2613,7 +2682,7 @@ namespace AzurLaneL2D
             Panel container = new Panel();
             container.Dock = DockStyle.Fill;
             container.BackColor = UiTheme.Card;
-            container.Padding = new Padding(18, 14, 18, 6);
+            container.Padding = PreviewTheme.Insets(this, 18, 14, 18, 6);
             container.Margin = new Padding(0);
             container.Controls.Add(tb);
 
@@ -2622,7 +2691,7 @@ namespace AzurLaneL2D
             bottom.FlowDirection = FlowDirection.RightToLeft;
             bottom.WrapContents = false;
             bottom.BackColor = UiTheme.Card;
-            bottom.Padding = new Padding(0, 9, 14, 0);
+            bottom.Padding = PreviewTheme.Insets(this, 0, 9, 14, 0);
             bottom.Margin = new Padding(0);
             Button close = UiTheme.MakeButton("\u5173\u95ED", true, 88, 30);
             close.Click += delegate { Close(); };
