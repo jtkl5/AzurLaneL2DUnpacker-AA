@@ -224,6 +224,7 @@ function Add-PublicFile([string]$relative) {
 }
 foreach ($file in 'LICENSE','.gitignore','README.md','使用说明.txt','build.ps1',
     'docs\THIRD_PARTY_NOTICES.md','data\README.md','src\app.manifest','src\app.ico',
+    'docs\images\main-window.png','docs\images\preview-window.png',
     'src\Assets\patchouli-loading.png','src\AnimeRestore.glsl','src\AnimeUpscale.glsl',
     'scripts\setup-tools.ps1','scripts\fetch-data.ps1','scripts\package-release.ps1') { Add-PublicFile $file }
 foreach ($file in Get-ChildItem -LiteralPath "$root\src" -File) {
