@@ -9,7 +9,7 @@
 
 > **[Releases 下载可运行版](https://github.com/jtkl5/AzurLaneL2DUnpacker-AA/releases/latest)**
 >
-> 选择 `AzurLaneL2DUnpacker-AA-Release.zip`，完整解压后双击 `1.0.0.exe`。游戏资源需自行准备。
+> 选择 `AzurLaneL2DUnpacker-AA-Release.zip`，完整解压后双击 `1.0.0.exe`。完整发行包附带精简的 Real-CUGAN 和 Real-ESRGAN，离线 AI 超分无需另装引擎。游戏资源需自行准备。
 
 ## 界面预览
 
@@ -23,10 +23,11 @@
 
 - **自动查找与模拟器连接**　自动扫描本地目录或已连接的 MuMu 模拟器，支持一键复制 ADB 诊断日志。展开顶部「筛选」可按舰种、阵营、主题组合查找，收起后保留条件。还可按商店档期排序，或在「全部类型」中只看双形态。
 - **全类型皮肤解包**　支持静态立绘（可选表情差分）、Live2D 和 Spine 4.3 动态立绘，自动配对双形态。直接勾选多张卡片，点「同时预览」并排比较。批量删除前可核对清单，程序会跳过无法安全处理的项目。
-- **沉浸式预览与画质增强**　探索 Live2D 互动分支和多阶段点击，编辑触点，在顶栏一键切换双形态。支持语音与台词同步、誓约前后切换，实际内容取决于本地资源与互动规则。
+- **按官方规则预览**　Live2D 支持多阶段点击、互动分支与双形态切换。Spine 4.3 按官方动作状态机处理 EX 态点击和滑动，支持姿态记忆、重置与稳定的骨骼锚点。静态立绘可切换表情和 EX 变体，播放呼吸、抖动效果并加载原版背景。互动、台词与誓约语音取决于本地资源和规则。
+- **编辑触点**　三种预览都能进入「编辑触点」并选择「移动触点」。编辑时拖动触点不会触发角色互动。
   - 按 `F11` 进入 1:1 实机港区风格的沉浸全屏，按 `H` 隐藏或显示港区界面。加载时可见原创帕秋莉像素动画。
-  - 内置 Anime4K 细节增强，适配高 DPI 显示和 NVIDIA、AMD、Intel 显卡，按 OpenGL 能力选择可用画质。
-- **角色属性检索与可选实验功能**　支持碧蓝航线 WIKI 角色属性搜索。输入 `#标签` 可精确匹配，例如 `#米白色`。离线 AI 超分贴图与以图搜角色默认关闭，可在「设置」中按需启用。
+- **离线 AI 超分与画面增强**　Live2D 和 Spine 内置 Anime4K。静态立绘「AI 超分」和 Live2D「画面」均可直接使用 Real-CUGAN Pro 2×（`models-pro`）或 4×（`models-se`），无需开启实验功能。生成过程只写缓存，保留原 PNG 和原贴图。切换原图与缓存时保留取景、触点和表情。输出最长边默认限制为 10240 像素。
+- **角色属性检索与可选实验功能**　支持碧蓝航线 WIKI 角色属性搜索。输入 `#标签` 可精确匹配，例如 `#米白色`。在「设置」的实验性功能中可启用 Real-ESRGAN Anime 6B（静态立绘和 Live2D）、Waifu2x（Live2D）或以图搜角色。
 
 ## 快速开始（普通用户）
 
@@ -63,9 +64,9 @@
 
 确认解压目录可写，再检查 `tools\PreviewRuntime\Live2DCubismCore.zip` 是否漏解压或被安全软件隔离。从可信的完整发行包恢复压缩包后重启。自动提取会保留已有 DLL。若首选 ZIP 缺失，程序还会在该目录和程序根目录查找 `CubismSdkForNative-*.zip` 等 Cubism 压缩包。
 
-**为什么没有默认开启 AI 超分贴图 / 以图搜角色？**
+**哪些 AI 功能需要额外准备？**
 
-生成超分贴图需另备 Waifu2x 引擎和模型，以图搜角色需准备独立运行环境、ONNX 模型和本地索引。详见[离线 AI 贴图说明](tools/AiUpscale/README.md)与[以图搜角色说明](tools/CharacterSearch/README.md)。常规预览和内置 Anime4K 无需这些组件。
+内置离线 AI 超分需要支持 Vulkan 的显卡驱动。推荐先用 Real-CUGAN Pro 2×。开启「Live2D 细节增强」即可优先加载离线贴图。启用 Real-ESRGAN 后也可从 Live2D「画面」菜单生成贴图。Waifu2x 需另备引擎和模型，以图搜角色需准备独立运行环境、ONNX 模型和本地索引。详见[离线 AI 贴图说明](tools/AiUpscale/README.md)与[以图搜角色说明](tools/CharacterSearch/README.md)。常规预览和内置 Anime4K 无需这些组件。
 
 ## 从源码构建（开发者）
 
@@ -81,6 +82,7 @@
 
 | 组件 | 准备方式与用途 |
 | --- | --- |
+| Real-CUGAN / Real-ESRGAN | 运行 `scripts\setup-tools.ps1` 下载固定版本，校验 SHA-256 后仅安装所需模型、程序、发布版运行库及许可。 |
 | AssetStudioModCLI / Python 3.12 / vgmstream | 第一步交互安装解包工具、嵌入式 Python 及立绘合成依赖、语音解码工具。加 `-Download` 可免交互安装缺失组件，保留已有目录。 |
 | `Live2DCubismCore.dll` | 从 [Cubism SDK for Native](https://www.live2d.com/en/sdk/download/native/) 取得 Windows x64 版，放入 `tools\PreviewRuntime\`。仅在 Live2D 预览时加载。 |
 | `spine-csharp.dll` | 按[运行时许可与版本说明](docs/THIRD_PARTY_NOTICES.md)准备 Spine 4.3 通用版，编译前放入 `tools\PreviewRuntime\`。开源构建只引用它，运行时仍须保留。 |
@@ -94,8 +96,8 @@
 - **构建选项**　`-OpenSource` 在缺少 Spine 时自动定义 `NO_SPINE`，补入 DLL 后需重编。即使已有 DLL，也可用 `-OpenSource -NoSpine` 禁用 Spine 预览。用 `-TestOutput` 指定已有目录中的独立输出文件，避免覆盖现有程序。
 - **本地构建**　不加 `-OpenSource` 时需要两种运行库和皮肤索引，默认内嵌 Spine。运行时优先加载外部 Spine DLL，缺失时再用内嵌版本。请只使用可信且获授权的库。
 - **更新数据**　`.\scripts\fetch-data.ps1 -IncludeWikiTags` 额外获取 WIKI 标签。`-Revision` 可指定国服数据源的完整提交哈希。脚本保留已有表，手动运行后重启程序。皮肤索引变更需要重编。
-- **导出源码**　`.\scripts\package-release.ps1` 按白名单导出 `dist/source-clean/`，通过检查后在旁边生成 `source-clean-SHA256SUMS.txt`。
-- **打包可运行版**　`.\scripts\package-release.ps1 -ReleaseBundle` 使用本地工具、两种预览库和皮肤索引，在 `dist/` 生成 `release-bundle/`、`AzurLaneL2DUnpacker-AA-Release.zip` 和 SHA-256 清单。默认不带外部数据表。加 `-IncludeLocalData` 打包九张本地衍生表，加 `-IncludeWikiTags` 打包 WIKI 标签。分发前须分别核对工具、运行库、数据及素材的授权。
+- **导出源码**　`.\scripts\package-release.ps1` 按白名单导出 `dist/source-clean/`，Git 洁净源码不含可执行二进制文件或模型权重，通过检查后在旁边生成 `source-clean-SHA256SUMS.txt`。
+- **打包可运行版**　`.\scripts\package-release.ps1 -ReleaseBundle` 使用本地工具、两种预览库和皮肤索引，在 `dist/` 生成 `release-bundle/`、`AzurLaneL2DUnpacker-AA-Release.zip` 和 SHA-256 清单。先运行工具安装脚本，确保两套精简引擎均已就绪。默认不带外部数据表。加 `-IncludeLocalData` 打包十一张本地衍生表（含 `spine-catalog.json` 和 `expression-catalog.json`），加 `-IncludeWikiTags` 打包 WIKI 标签。分发前须分别核对工具、运行库、数据及素材的授权。
 
 </details>
 

@@ -19,7 +19,7 @@ namespace AzurLaneL2D
         }
 
         private readonly Stage canvas = new Stage { Dock=DockStyle.Fill, BackColor=PreviewTheme.StageLight };
-        private readonly FlowLayoutPanel bar = new FlowLayoutPanel { Dock=DockStyle.Top, WrapContents=false, AutoScroll=true };
+        private readonly FlowLayoutPanel bar = new FlowLayoutPanel { Dock=DockStyle.Top, WrapContents=true, AutoScroll=false };
         private readonly Panel bottom = new Panel { Dock=DockStyle.Bottom };
         private readonly Panel drawer = new Panel { Dock=DockStyle.Right, BackColor=PreviewTheme.DrawerBg, Visible=false };
         private readonly FlowLayoutPanel faces = new FlowLayoutPanel { Dock=DockStyle.Top, AutoScroll=true };
@@ -35,6 +35,10 @@ namespace AzurLaneL2D
         private readonly ComboBox spots = new LightComboBox { Font=UiTheme.F(9,FontStyle.Regular), DropDownStyle=ComboBoxStyle.DropDownList };
         private readonly Panel voicePage = new Panel { Dock=DockStyle.Fill }, editPage = new Panel { Dock=DockStyle.Fill };
         private readonly ContextMenuStrip backgrounds = new ContextMenuStrip();
+        private readonly PreviewButton upscale = new PreviewButton("quality", "AI 超分", false);
+        private System.Threading.CancellationTokenSource generating;
+        private static readonly Dictionary<string,string> qualityModes =
+            new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
         private bool placing;
         private bool EditMode { get { return drawer.Visible && editTab.Selected; } }
         private PaintingSpot Selected { get { return spots.SelectedItem as PaintingSpot; } }
@@ -103,9 +107,24 @@ namespace AzurLaneL2D
             AddTop(swap,108);
             AddTop(fullscreen,116);
             AddTop(options,124);
+            AddTop(upscale,108);
+            upscale.Click+=delegate {
+                var menu=BuildUpscaleMenu();
+                menu.Closed+=delegate { if(IsHandleCreated) BeginInvoke((Action)menu.Dispose); else menu.Dispose(); };
+                menu.Show(upscale,new Point(upscale.Width,upscale.Height),ToolStripDropDownDirection.BelowLeft);
+            };
             AddTop(theme,86);
             SetupMenus(theme);
-            bar.Resize+=delegate { name.Width=Math.Max(Px(80),bar.Width-Px(engine.Pair==null?865:980)); };
+            Action arrange=delegate {
+                int available=bar.ClientSize.Width-bar.Padding.Horizontal-name.Margin.Horizontal-
+                    bar.Controls.Cast<Control>().Where(c=>c!=name && (c!=swap || engine.Pair!=null))
+                        .Sum(c=>c.Width+c.Margin.Horizontal);
+                name.Width=available>=Px(76) ? available : Px(90);
+                bar.Height=Px(available>=Px(76) ? 62 : 96);
+            };
+            bar.Resize+=delegate { arrange(); };
+            arrange();
+            RestoreUpscale(qualityModes.TryGetValue(original,out remembered) ? remembered : "");
             options.Click+=delegate { drawer.Visible=!drawer.Visible; options.Selected=drawer.Visible; };
             fullscreen.Click+=delegate { Fullscreen(); };
             swap.Click+=delegate { SwitchVariant(); };
@@ -150,6 +169,122 @@ namespace AzurLaneL2D
             timer.Tick+=delegate { TickFrame(); };
             Schedule();
             timer.Start();
+        }
+
+        private void UpdateUpscale()
+        {
+            string mode=engine.UpscaleMode;
+            upscale.AccentTint=mode!="";
+            upscale.Text=(mode=="realcugan_pro_2x" || mode=="realcugan_2x") ? "AI 2×" : mode=="realcugan_4x" ? "AI 4×" :
+                mode=="realesrgan_anime" ? "AI 6B" : "AI 超分";
+            upscale.Invalidate();
+            canvas.Invalidate();
+        }
+
+        private void RestoreUpscale(string mode)
+        {
+            if(mode!="" && (mode!="realesrgan_anime" || AppConfig.Load().ExperimentalRealEsrgan)
+                && engine.HasUpscaleCache(mode))
+            {
+                try { engine.ApplyUpscale(mode); }
+                catch(Exception ex) { subtitle.Text="无法读取 AI 超分缓存："+ex.Message; }
+            }
+            UpdateUpscale();
+        }
+
+        private void AddUpscaleItem(ContextMenuStrip menu, string mode, string title)
+        {
+            bool cached=mode!="" && engine.HasUpscaleCache(mode);
+            if(cached) title=title+" · 已缓存";
+            var item=new ToolStripMenuItem(title) { Checked=engine.UpscaleMode==mode };
+            item.Click+=delegate { ChooseUpscale(mode); };
+            menu.Items.Add(item);
+        }
+
+        private ContextMenuStrip BuildUpscaleMenu()
+        {
+            var menu=new ContextMenuStrip { Font=UiTheme.F(9,FontStyle.Regular) };
+            AddUpscaleItem(menu,"","原图");
+            menu.Items.Add(new ToolStripSeparator());
+            var cfg=AppConfig.Load();
+            string path=ExperimentalAi.ResolveRealCugan(cfg);
+            if(!ExperimentalAi.HasProModel(path) && ExperimentalAi.ValidateRealCugan(path)==null)
+                AddUpscaleItem(menu,"realcugan_2x","Real-CUGAN 2×（AI 超分 · 推荐）");
+            else
+                AddUpscaleItem(menu,"realcugan_pro_2x","Real-CUGAN Pro 2×（AI 超分 · 推荐）");
+            AddUpscaleItem(menu,"realcugan_4x","Real-CUGAN 4×（AI 超分）");
+            if(cfg.ExperimentalRealEsrgan)
+            {
+                menu.Items.Add(new ToolStripSeparator());
+                AddUpscaleItem(menu,"realesrgan_anime","Real-ESRGAN Anime 6B（AI 超分 · 实验）");
+            }
+            menu.Items.Add(new ToolStripSeparator());
+            var clear=menu.Items.Add("清除当前立绘 AI 超分缓存",null,delegate {
+                try { engine.ClearUpscaleCache(); qualityModes.Remove(original); }
+                catch(Exception ex) { MessageBox.Show(this,ex.Message,"清除失败"); }
+                UpdateUpscale();
+            });
+            clear.Enabled=new[] { "realcugan_pro_2x", "realcugan_2x", "realcugan_4x", "realesrgan_anime" }.Any(engine.HasUpscaleCache);
+            return menu;
+        }
+
+        private async void ChooseUpscale(string mode)
+        {
+            if(generating!=null) return;
+            var target=engine;
+            try
+            {
+                if(mode!="" && !target.HasUpscaleCache(mode))
+                {
+                    var cfg=AppConfig.Load();
+                    bool anime=mode=="realesrgan_anime";
+                    if(anime && !cfg.ExperimentalRealEsrgan) return;
+                    string path=anime ? ExperimentalAi.ResolveRealEsrgan(cfg) : ExperimentalAi.ResolveRealCugan(cfg);
+                    string issue=anime ? ExperimentalAi.ValidateRealEsrgan(path) : ExperimentalAi.ValidateRealCugan(path);
+                    if(issue!=null) throw new InvalidOperationException(issue+
+                        (anime ? " 请在「设置」检查路径。" : "")+
+                        " 可运行 scripts\\setup-tools.ps1 或下载官方 Release 完整包。");
+                    int scale=(mode=="realcugan_pro_2x" || mode=="realcugan_2x") ? 2 : 4;
+                    string faces=Path.Combine(Path.GetDirectoryName(target.FileName),
+                        Path.GetFileNameWithoutExtension(target.FileName)+"_faces");
+                    using(var stop=new System.Threading.CancellationTokenSource())
+                    using(var dialog=new Form { Text="生成 "+(anime ? "Real-ESRGAN Anime 6B" : mode=="realcugan_pro_2x" ? "Real-CUGAN Pro 2×" : "Real-CUGAN "+scale+"×")+" AI 超分",
+                        FormBorderStyle=FormBorderStyle.FixedDialog, StartPosition=FormStartPosition.Manual,
+                        BackColor=UiTheme.Card, MinimizeBox=false, MaximizeBox=false, Font=UiTheme.F(9,FontStyle.Regular) })
+                    {
+                        UiTheme.FitWindow(dialog,400,110,400,110,false);
+                        dialog.Location=new Point(Left+(Width-dialog.Width)/2,Top+(Height-dialog.Height)/2);
+                        var info=new Label { Dock=DockStyle.Top,Height=Px(60),TextAlign=ContentAlignment.MiddleCenter,Text="正在准备…" };
+                        var cancel=UiTheme.MakeButton("取消",false,90,30);
+                        cancel.Location=new Point((dialog.ClientSize.Width-cancel.Width)/2,Px(65));
+                        dialog.Controls.AddRange(new Control[] { info,cancel });
+                        cancel.Click+=delegate { dialog.Close(); };
+                        dialog.FormClosing+=delegate { stop.Cancel(); };
+                        var progress=new Progress<string>(line=>{ if(!info.IsDisposed) info.Text=line; });
+                        generating=stop;
+                        upscale.Enabled=false;
+                        try
+                        {
+                            dialog.Show(this);
+                            await Task.Run(()=>ExperimentalAi.GeneratePaintingAi(anime ? "realesrgan" : "realcugan",
+                                path,target.FileName,target.GetUpscalePngPath(mode),scale,faces,
+                                target.GetUpscaleFacesDir(mode),10240,stop.Token,progress));
+                            stop.Token.ThrowIfCancellationRequested();
+                        }
+                        finally
+                        {
+                            generating=null;
+                            if(!IsDisposed) upscale.Enabled=true;
+                        }
+                    }
+                }
+                if(IsDisposed || target!=engine) return;
+                target.ApplyUpscale(mode);
+                qualityModes[original]=mode;
+                UpdateUpscale();
+            }
+            catch(OperationCanceledException) { }
+            catch(Exception ex) { if(!IsDisposed) MessageBox.Show(this,ex.Message,"AI 超分未完成"); }
         }
 
         private void SetupEditor()
@@ -409,6 +544,8 @@ namespace AzurLaneL2D
                 if(previous!=null) previous.Dispose();
                 previous=engine;
                 engine=next;
+                string preferred;
+                RestoreUpscale(qualityModes.TryGetValue(original,out preferred) ? preferred : previous.UpscaleMode);
                 switched=Now;
                 variants[original]=engine.FileName;
                 RefreshFaces();
@@ -419,9 +556,9 @@ namespace AzurLaneL2D
 
         private RectangleF Frame(StaticPaintingEngine item, double now)
         {
-            float scale=Math.Min((float)canvas.Width/item.Image.Width,(float)canvas.Height/item.Image.Height)*zoom;
+            float scale=Math.Min((float)canvas.Width/item.BaseWidth,(float)canvas.Height/item.BaseHeight)*zoom;
             float wave=breath.Checked && !EditMode && !canvas.Capture && now>=pauseUntil ? StaticPaintingEngine.Breath(now) : 0;
-            float w=item.Image.Width*scale, h=item.Image.Height*scale;
+            float w=item.BaseWidth*scale, h=item.BaseHeight*scale;
             float delta=h*wave*.003f;
             return new RectangleF((canvas.Width-w)/2+offset.X,(canvas.Height-h)/2+offset.Y-delta+item.Shake(now),w,h+delta);
         }
@@ -471,11 +608,9 @@ namespace AzurLaneL2D
             if(engine.Face==null || engine.Patch || alpha<1) Draw(g,engine.Preview((int)frame.Width),frame,fade);
             if(engine.Face!=null)
             {
-                var rect=engine.FaceRect;
-                float w=engine.Image.Width,h=engine.Image.Height;
-                Draw(g,engine.Face,engine.Patch ? Map(frame,new RectangleF(rect.X/w,rect.Y/h,rect.Width/w,rect.Height/h)) : frame,alpha*fade);
+                Draw(g,engine.Face,engine.Patch ? Map(frame,engine.FaceNorm) : frame,alpha*fade);
             }
-            zoomLabel.Text=(frame.Width/engine.Image.Width).ToString("P0");
+            zoomLabel.Text=(frame.Width/engine.BaseWidth).ToString("P0");
             if(!markers.Checked && !EditMode) return;
             g.SmoothingMode=SmoothingMode.AntiAlias;
             foreach(var z in engine.Spots)
@@ -605,6 +740,7 @@ namespace AzurLaneL2D
         {
             if(disposing)
             {
+                if(generating!=null) generating.Cancel();
                 timer.Dispose();
                 ++backgroundVersion;
                 if(backdrop!=null) backdrop.Dispose();

@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """Build optional Ultra textures_ai caches for this previewer.
 
-The external waifu2x-ncnn-vulkan engine is only used on straight RGB.  Its
+The selected ncnn-vulkan engine is only used on straight RGB.  Its
 RGBA output is not usable: alpha becomes zero and RGB may be corrupted.  The
 script therefore feeds an RGB-only PNG, enlarges the original alpha with
 Lanczos, merges RGB + alpha, and writes RGBA PNGs beside the model without
 touching the original textures.
 
-Requires Python 3 with Pillow, plus a separate waifu2x-ncnn-vulkan release.
-AA uses its painting runtime for Pillow. The engine is always supplied by the user.
+Requires Python 3 with Pillow and Real-CUGAN, Waifu2x or Real-ESRGAN.
+AA uses its painting runtime for Pillow. Real-ESRGAN uses the packaged anime model.
 """
 
 from __future__ import annotations
@@ -65,12 +65,13 @@ def read_texture_refs(model_dir: Path, model_file: Path | None) -> list[str]:
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="用外部 waifu2x-ncnn-vulkan 生成 Live2D 模型旁的可删除 textures_ai 缓存。"
+        description="使用 Real-CUGAN、Waifu2x 或 Real-ESRGAN 生成 Live2D 模型旁的可删除 textures_ai 缓存。"
     )
     parser.add_argument("--model", required=True, help="模型目录，或其中的 .model3.json")
-    parser.add_argument("--engine", required=True, help="waifu2x-ncnn-vulkan.exe 的完整路径")
+    parser.add_argument("--engine", required=True, help="本地引擎完整路径")
+    parser.add_argument("--engine-type", choices=("auto", "waifu2x", "realcugan", "realesrgan"), default="auto")
     parser.add_argument("--scale", type=int, choices=(2, 4), default=4, help="超分倍率（默认 4）")
-    parser.add_argument("--noise", type=int, choices=(-1, 0, 1, 2, 3), default=0, help="降噪档（默认 0）")
+    parser.add_argument("--noise", type=int, choices=(-1, 0, 1, 2, 3), help="降噪档（Real-CUGAN 默认 -1，Waifu2x 默认 0）")
     parser.add_argument("--model-name", default="models-cunet",
                         help="引擎模型目录名（默认 models-cunet；也可用 models-upconv_7_anime_style_art_rgb）")
     parser.add_argument("--gpu", help="Vulkan 显卡编号；默认自动，-1 为 CPU")
@@ -83,6 +84,16 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--keep-temp", action="store_true", help="保留引擎的临时 RGB 输入输出")
     parser.add_argument("--dry-run", action="store_true", help="只打印计划，不运行引擎")
     return parser.parse_args()
+
+
+def realcugan_models(engine: Path, scale: int, noise: int) -> Path:
+    variant = {-1: "conservative", 0: "no-denoise"}.get(noise, f"denoise{noise}x")
+    stem = f"up{scale}x-{variant}"
+    for folder in (("models-pro", "models-se") if scale == 2 else ("models-se",)):
+        directory = engine.parent / folder
+        if all((directory / f"{stem}.{ext}").is_file() for ext in ("bin", "param")):
+            return directory
+    raise SystemExit(f"缺少完整模型 {stem}，请检查倍率与降噪档位")
 
 
 def run_engine(command, cancelled, work):
@@ -109,7 +120,18 @@ def main() -> int:
     engine = Path(args.engine).expanduser().resolve()
     if not engine.is_file():
         raise SystemExit(f"找不到引擎：{engine}")
-    model_path = engine.parent / args.model_name
+    anime = args.engine_type == "realesrgan" or (
+        args.engine_type == "auto" and engine.name.lower() == "realesrgan-ncnn-vulkan.exe")
+    model_path = engine.parent / ("models" if anime else args.model_name)
+    cugan = args.engine_type == "realcugan" or (
+        args.engine_type == "auto" and engine.name.lower() == "realcugan-ncnn-vulkan.exe")
+    if args.noise is None:
+        args.noise = -1 if cugan else 0
+    if cugan:
+        model_path = realcugan_models(engine, args.scale, args.noise)
+    if anime and not all((model_path / ("realesrgan-x4plus-anime." + ext)).is_file()
+                         for ext in ("bin", "param")):
+        raise SystemExit("缺少 realesrgan-x4plus-anime 模型")
     if not model_path.is_dir():
         raise SystemExit(f"引擎旁找不到模型目录：{model_path}")
 
@@ -148,6 +170,8 @@ def main() -> int:
         textures.append(source)
 
     out_dir = model_dir / "textures_ai" / f"{args.scale}x"
+    if any((out_dir / source.name).resolve() in textures for source in textures):
+        raise SystemExit("缓存不可覆盖原贴图。")
     if args.interactive and out_dir.resolve() != out_dir:
         raise SystemExit("缓存路径不能重定向到其他目录。")
     print(f"模型：{model_file.name if model_file else model_dir.name}")
@@ -206,9 +230,15 @@ def main() -> int:
                 original.convert("RGB").save(engine_in)
                 command = [
                     str(engine), "-i", engine_in.name, "-o", engine_out.name,
-                    "-n", str(args.noise), "-s", str(args.scale),
+                    "-n", "realesrgan-x4plus-anime" if anime else str(args.noise),
+                    "-s", "4" if anime else str(args.scale),
                     "-m", str(model_path), "-j", args.jobs, "-t", "0",
                 ]
+                if cugan:
+                    # Default sync-gap produced black or tinted RGB on 4096px atlases.
+                    command.extend(["-c", "0"])
+                if anime or cugan:
+                    command.extend(["-f", "png"])
                 if args.gpu is not None:
                     command.extend(["-g", str(args.gpu)])
                 print(f"超分 {source.name}：{width}x{height} -> {out_width}x{out_height} …", flush=True)
@@ -219,6 +249,10 @@ def main() -> int:
 
                 with Image.open(engine_out) as produced:
                     rgb = produced.convert("RGB")
+                if anime and args.scale == 2:
+                    if rgb.size != (width*4, height*4):
+                        raise RuntimeError(f"Anime 6B 原生输出尺寸异常：{rgb.size}")
+                    rgb = rgb.resize((out_width, out_height), Image.Resampling.LANCZOS)
                 if rgb.size != (out_width, out_height):
                     raise RuntimeError(f"引擎输出尺寸异常：{rgb.size}，期望 {(out_width, out_height)}")
                 alpha = original.getchannel("A").resize((out_width, out_height), Image.Resampling.LANCZOS)

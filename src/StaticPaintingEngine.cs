@@ -46,7 +46,70 @@ namespace AzurLaneL2D
     internal sealed class StaticPaintingEngine : IDisposable
     {
         internal readonly string FileName, Key, VoicePath, Pair;
-        internal readonly Bitmap Image;
+        internal readonly int BaseWidth, BaseHeight;
+        internal RectangleF FaceNorm;
+        private readonly Bitmap original;
+        private readonly string cacheDir;
+        internal Bitmap Image { get; private set; }
+        internal string UpscaleMode { get; private set; }
+
+        private static string SafeCacheKey(string path)
+        {
+            var file = new FileInfo(path);
+            string key = file.FullName.ToUpperInvariant() + "|" + file.Length + "|" + file.LastWriteTimeUtc.Ticks;
+            string stem = Regex.Replace(Path.GetFileNameWithoutExtension(path), @"[^\w.-]", "_");
+            using (var sha = System.Security.Cryptography.SHA256.Create())
+                return stem.Substring(0, Math.Min(60, stem.Length)) + "_" +
+                    BitConverter.ToString(sha.ComputeHash(System.Text.Encoding.UTF8.GetBytes(key)), 0, 10).Replace("-", "");
+        }
+
+        internal string GetUpscaleDir() { return cacheDir; }
+        private string CachePath(string mode, string suffix)
+        {
+            if (mode != "realcugan_pro_2x" && mode != "realcugan_2x" && mode != "realcugan_4x" && mode != "realesrgan_anime")
+                throw new ArgumentException("mode");
+            return Path.Combine(cacheDir, mode + suffix);
+        }
+        internal string GetUpscalePngPath(string mode) { return CachePath(mode, ".png"); }
+        internal string GetUpscaleFacesDir(string mode) { return CachePath(mode, "_faces"); }
+        internal bool HasUpscaleCache(string mode) { return File.Exists(GetUpscalePngPath(mode)); }
+
+        private Bitmap ReadFace(string id, string mode)
+        {
+            if (id == "") return null;
+            if (mode != "" && patches.Contains(id))
+            {
+                string path = Path.Combine(GetUpscaleFacesDir(mode), id + ".png");
+                if (File.Exists(path))
+                {
+                    try { return Snapshot(path); }
+                    catch (ArgumentException) { }
+                    catch (IOException) { }
+                }
+            }
+            return Snapshot(Faces[id]);
+        }
+
+        internal void ApplyUpscale(string mode)
+        {
+            if (mode == UpscaleMode) return;
+            Bitmap next = mode == "" ? original : Snapshot(GetUpscalePngPath(mode));
+            Bitmap face;
+            try { face = ReadFace(Current, mode); }
+            catch { if (next != original) next.Dispose(); throw; }
+            ClearPreviews();
+            if (Image != original) Image.Dispose();
+            if (Face != null) Face.Dispose();
+            Image = next;
+            Face = face;
+            UpscaleMode = mode;
+        }
+
+        internal void ClearUpscaleCache()
+        {
+            ApplyUpscale("");
+            if (Directory.Exists(cacheDir)) Directory.Delete(cacheDir, true);
+        }
         internal readonly List<PaintingSpot> Spots = new List<PaintingSpot>();
         internal readonly Dictionary<string, string> Faces = new Dictionary<string, string>();
         internal Rectangle FaceRect;
@@ -56,20 +119,23 @@ namespace AzurLaneL2D
 
         private void ClearPreviews()
         {
-            if (scaled!=null && scaled!=Image) scaled.Dispose();
+            if (scaled!=null) scaled.Dispose();
             scaled=null;
         }
 
         internal Bitmap Preview(int width)
         {
-            width = width<=0 ? Image.Width : Math.Min(width, Image.Width);
+            if (width<=0 || width>=Image.Width)
+            {
+                ClearPreviews();
+                return Image;
+            }
             if (scaled==null || scaled.Width!=width)
             {
                 ClearPreviews();
-                if (width==Image.Width) scaled=Image;
-                else
+                var next = new Bitmap(width, Math.Max(1,(int)((long)width*Image.Height/Image.Width)), PixelFormat.Format32bppArgb);
+                try
                 {
-                    var next = new Bitmap(width, Math.Max(1,(int)((long)width*Image.Height/Image.Width)), PixelFormat.Format32bppArgb);
                     using (var g=Graphics.FromImage(next))
                     {
                         g.InterpolationMode=System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
@@ -78,6 +144,7 @@ namespace AzurLaneL2D
                     }
                     scaled=next;
                 }
+                catch { next.Dispose(); throw; }
             }
             return scaled;
         }
@@ -107,7 +174,11 @@ namespace AzurLaneL2D
             if (!stem.Contains("_face_"))
                 Pair = new[] { Key, Key + "_ex", Key + "_n" }.Select(k => Path.Combine(directory, k + ".png"))
                     .FirstOrDefault(k => !string.Equals(path, k, StringComparison.OrdinalIgnoreCase) && File.Exists(k));
-            Image = Snapshot(path);
+            cacheDir = Path.Combine(AppPaths.PaintingAiCacheDir, SafeCacheKey(path));
+            original = Image = Snapshot(path);
+            BaseWidth = Image.Width;
+            BaseHeight = Image.Height;
+            UpscaleMode = "";
             try
             {
                 var json = new JavaScriptSerializer();
@@ -122,6 +193,8 @@ namespace AzurLaneL2D
                 {
                     if (meta.Hotspots != null) Spots.AddRange(meta.Hotspots.Where(z => z != null && z.Valid));
                     FaceRect = meta.FaceRect;
+                    FaceNorm = new RectangleF((float)FaceRect.X/meta.Width, (float)FaceRect.Y/meta.Height,
+                        (float)FaceRect.Width/meta.Width, (float)FaceRect.Height/meta.Height);
                     string folder = Path.Combine(directory, stem + "_faces");
                     if (FaceRect.Width > 0 && FaceRect.Height > 0 &&
                         new Rectangle(Point.Empty, Image.Size).Contains(FaceRect) && Directory.Exists(folder))
@@ -243,11 +316,10 @@ namespace AzurLaneL2D
 
         internal void Select(string id, bool manual, double now)
         {
-            string path;
-            if (!Faces.TryGetValue(id ?? "", out path)) id = "";
+            if (!Faces.ContainsKey(id ?? "")) id = "";
             if (id != Current)
             {
-                var next = id == "" ? null : Snapshot(path);
+                var next = ReadFace(id, UpscaleMode);
                 if (Face != null) Face.Dispose();
                 Face = next;
                 Patch = patches.Contains(id);
@@ -287,7 +359,8 @@ namespace AzurLaneL2D
         {
             if (Face != null) Face.Dispose();
             ClearPreviews();
-            Image.Dispose();
+            if (Image != original) Image.Dispose();
+            original.Dispose();
         }
     }
 }

@@ -34,6 +34,16 @@ namespace AzurLaneL2D
         public static string RoamingDir { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "AzurLaneL2DUnpacker"); } }
         public static string RoamingSettingsPath { get { return Path.Combine(RoamingDir, "settings.json"); } }
         public static string NamesJsonPath { get { return Path.Combine(BaseDir, "data", "names.json"); } }
+        public static string BundledRealCuganPath { get { return Path.Combine(BaseDir, "tools", "AiUpscale", "realcugan", "realcugan-ncnn-vulkan.exe"); } }
+        public static string BundledRealEsrganPath { get { return Path.Combine(BaseDir, "tools", "AiUpscale", "realesrgan", "realesrgan-ncnn-vulkan.exe"); } }
+        public static string PaintingAiCacheDir
+        {
+            get
+            {
+                string path = Environment.GetEnvironmentVariable("AZURLANE_PAINTING_AI_CACHE");
+                return string.IsNullOrWhiteSpace(path) ? Path.Combine(BaseDir, "CardCache", "painting_ai") : Path.GetFullPath(path);
+            }
+        }
         public static string PaintingRuntimePath { get { return Path.Combine(BaseDir, "tools", "PaintingRuntime", "python.exe"); } }
         public static string PaintingHelperPath { get { return Path.Combine(BaseDir, "tools", "PaintingExtractor", "painting_helper.py"); } }
 
@@ -164,6 +174,9 @@ namespace AzurLaneL2D
         public bool LiveDetailEnhancement { get; set; }
         public bool ExperimentalAiTextures { get; set; }
         public bool ExperimentalImageSearch { get; set; }
+        public string RealCuganPath { get; set; }
+        public bool ExperimentalRealEsrgan { get; set; }
+        public string RealEsrganPath { get; set; }
         public string Waifu2xPath { get; set; }
         public string GroupOption { get; set; }
         public bool SearchByFilename { get; set; }

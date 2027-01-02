@@ -1,47 +1,36 @@
-# Live2D 离线 AI 贴图（AA 版实验性功能）
+# 静态立绘与 Live2D 离线 AI 超分
 
-默认关闭。正常预览和内置 Anime4K 不需要外部引擎。程序不会自动下载、安装或在启动时运行引擎。
+完整发行包包含 PaintingRuntime、Pillow、Real-CUGAN 和 Real-ESRGAN Anime 6B。源码用户在项目根目录运行 `scripts\setup-tools.ps1` 安装依赖。生成需要 Vulkan 驱动、可用显存和磁盘空间，首次生成可能耗时数分钟。程序不会在打开预览时自动下载或推理。
 
-1. 在设置勾选“使用 Live2D 离线 AI 贴图”。只读已有缓存时，无须指定程序。
-2. 如要生成，请从 [官方发布页](https://github.com/nihui/waifu2x-ncnn-vulkan/releases) 下载 Windows 命令行版，完整解压，在设置选择同目录带有 models-cunet 的 waifu2x-ncnn-vulkan.exe。本机验证版本为 20250915。
-3. 保存并重新打开 Live2D 预览。在“画面”选择生成倍率，确认引擎路径。完整 AA 版使用已有的 PaintingRuntime 和 Pillow 处理 PNG。生成时可取消，已有贴图不会覆盖。请选择信任的引擎和模型。
-4. 选择“细节增强”查看。禁用实验功能后，重新打开预览即可只用内置增强。清除路径仅解除关联。
+## 静态立绘
 
-## 手工调用（可选）
+在顶栏「AI 超分」中选择 Real-CUGAN Pro 2×（推荐）或 4×。在「设置」勾选 Real-ESRGAN Anime 6B 后可选择实验档，路径留空自动使用内置引擎。切换原图、已有缓存或清除当前缓存均不修改原图。缓存位于 `CardCache/painting_ai/<文件名_哈希>/`，按原图路径、大小和修改时间区分。可用环境变量 `AZURLANE_PAINTING_AI_CACHE` 指定缓存根目录。
 
-在 AA 根目录使用 PowerShell，按实际位置修改路径。先用 --dry-run 检查，确认后去掉这个参数。使用自己的 Python 时需安装 Pillow。
+以下 PowerShell 示例从项目根目录运行，按实际情况替换输入文件。没有表情目录时省略两个表情参数。
 
 ```powershell
-.\tools\PaintingRuntime\python.exe -B -X utf8 .\tools\AiUpscale\make_textures_ai.py --model "D:\Skins\example\example.model3.json" --engine "D:\Tools\waifu2x-ncnn-vulkan.exe" --scale 2 --dry-run
+$python = '.\tools\PaintingRuntime\python.exe'
+$ai = '.\tools\AiUpscale'
+& $python -B -X utf8 "$ai\upscale_painting.py" --input ".\art.png" --output ".\cache\art.png" --engine-type realcugan --engine "$ai\realcugan\realcugan-ncnn-vulkan.exe" --scale 2 --noise -1 --faces-dir ".\art_faces" --faces-out ".\cache\art_faces"
+& $python -B -X utf8 "$ai\upscale_painting.py" --input ".\art.png" --output ".\cache\anime.png" --engine-type realesrgan --engine "$ai\realesrgan\realesrgan-ncnn-vulkan.exe" --scale 4 --max-size 10240
 ```
 
-- 倍率可选 2 或 4。默认自动选择设备，--gpu -1 指定 CPU。命令行专用参数 --overwrite 可替换同倍率缓存，界面不使用此参数。
-- --work-dir 指定临时目录。脚本会在独立临时目录中用英文相对文件名传递图片。
-- 输出边长默认上限为 16384。界面还会检查显卡上限。缓存经临时文件写完后再改名。
+- 静态立绘与 Live2D 共用 Real-CUGAN。2× 优先选用新一代 `models-pro`，缺少对应模型时兼容旧版 `models-se`。4× 使用 `models-se`。静态立绘默认 2×，精简版提供保守模式（`--noise -1`）与无降噪（`0`）。其余降噪档需自行准备匹配的模型。Anime 6B 原生 4×，选择 2× 时用 Lanczos 精缩。
+- 默认最长边 10240，按比例限制输出，表情使用主图的实际横纵比例。若上限小于原图，脚本会要求提高上限。原生输出接近或超过 12288 像素时按网格推理，各块向外扩展 32 个输入像素，按全图坐标重采样并去除重叠。
+- 默认自动选择显卡，可用 `--gpu` 指定编号，`--jobs` 默认 `1:2:2`。`--overwrite` 可替换缓存。`--interactive` 供预览使用，关闭标准输入会终止引擎并清理临时文件。
 
-## 输出与程序读取
+## Live2D 离线 AI 贴图
 
-- 输出到 `<模型目录>\textures_ai\<N>x\<原文件名>.png`，原始 `textures\` 一个字节都不改。
-- 开启实验功能时，细节增强按倍率从高到低尝试，每张贴图独立选择：例如主图可用 4×、另一张只有 2× 时，两者都会使用。目标尺寸超过 `GL_MAX_TEXTURE_SIZE`、文件缺失或解码失败时，继续尝试下一档。
-- 加载到 AI 贴图时，细节增强按自然路径渲染（不再叠加 Anime4K Restore），避免高倍率下过锐和色带；没有 AI 缓存、回退到内置 2× 贴图时保留原有的 Anime4K Restore 增强。
-- 想回到较低倍率或内置效果，只需改名或删除缓存目录：删 `textures_ai\4x` 会回退到 `2x`（如果存在），再删 `2x` 会用内置 Anime4K 2× S。也可以随时运行脚本重新生成。
-- `textures_ai` 是个人运行数据，不属于发行包，也不属于解包结果；移走后会回退，不会自动运行外部引擎。
+在「画面」选择 Real-CUGAN Pro 2× 或 Real-CUGAN 4× 并确认，无需开启实验功能。开启「Live2D 细节增强」即可使用，已开启时生成完成后立即重载。其他引擎需在设置启用 Real-ESRGAN 或「使用 Live2D 离线 AI 贴图」。后者可只读取已有缓存，也可从 [Waifu2x 发布页](https://github.com/nihui/waifu2x-ncnn-vulkan/releases) 下载 Windows 版，完整解压并选择带有 `models-cunet` 的程序。只选择可信引擎。保存后重新打开预览，在「画面」选择倍率并确认。
 
-## 为什么要拆开 RGB 和 alpha
+```powershell
+& $python -B -X utf8 "$ai\make_textures_ai.py" --model ".\model" --engine-type realcugan --engine "$ai\realcugan\realcugan-ncnn-vulkan.exe" --scale 2 --noise -1 --dry-run
+```
 
-实测这个 `waifu2x-ncnn-vulkan` 版本直接吃 RGBA 时，输出的 alpha 全部为 0，RGB 也与只输入 RGB 的结果明显不同（平均差约 135/255）。因此本脚本：
+去掉 `--dry-run` 执行。也可用 `--engine-type waifu2x` 指定外部引擎，默认 `auto` 按程序名识别。支持 2× 和 4×。超过 `--max-size`（默认 16384）或预览显卡上限的贴图会跳过。4× 图集可能占用数 GB 内存和显存。
 
-1. 只把直通 RGB 存成纯 RGB PNG 喂给引擎；
-2. 引擎输出 2×/4× RGB；
-3. 用 Pillow 的 Lanczos 单独放大原始 alpha；
-4. 合并成直通 RGBA，再以压缩 PNG 保存。
+静态立绘与 Live2D 调用 Real-CUGAN 时均关闭跨块同步（`-c 0`），避免大图集或大面积透明留白立绘出现黑图或偏色。三种引擎共用模型旁的 `textures_ai/<倍率>x/`，界面跳过同名已有文件。切换引擎重做前请移走对应缓存。每张贴图优先加载最高可用倍率，缺失或损坏时逐级回退至内置 Anime4K。AI 贴图不叠加 Restore。原始 `textures/` 保持不变。
 
-**不要直接让引擎处理 RGBA 图集，也不要把它的 RGBA 输出当作成品。**
+## 为什么单独处理 Alpha
 
-## 本机实测成本（仅供参考）
-
-- RTX 3060 Laptop（引擎 `-g 1`）、CUnet、降噪 0：4096×4096 → 16384×16384 的 4× RGB 引擎步骤约 24–27 秒；加上 alpha 放大与 PNG 保存，单张约 40–53 秒。
-- 2048×2048 → 8192×8192 的 4× 一张约 13 秒（含合成保存）。
-- 2× 的 4096 → 8192 单张约 16–19 秒；2048 → 4096 单张约 5 秒。
-- 程序加载：两张 16384² RGBA 的 4× 缓存首次约 13–16 秒；纹理占用按 RGBA8 加完整 mipmap 估算约 2.7 GiB，16384² + 8192² 约 1.7 GiB。实际显存与帧时间随显卡和其他进程变化。
-- 用真实 4× 缓存的 16× 眼部 ROI 对比：高频指标 Laplacian RMS 26.25，内置 Anime4K S 2× 为 15.48，旧超清（未超分贴图）为 13.39。数值只说明这一个取景，不代表所有模型和视角。
+引擎处理 RGBA 时可能损坏颜色和透明度。两个脚本都仅把直通 RGB 写为临时 PNG，使用英文文件名调用引擎。Pillow 将原始 Alpha 独立用 Lanczos 缩放到精确目标尺寸，再合成直通 RGBA。写完临时文件后才发布 PNG。缓存是可删除的本地数据，不随包分发。许可见[第三方声明](../../docs/THIRD_PARTY_NOTICES.md)。

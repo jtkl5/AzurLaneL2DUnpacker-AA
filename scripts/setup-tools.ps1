@@ -46,7 +46,7 @@ function Remove-UnusedPackages([string]$site) {
 
 function Remove-RestrictedFiles([string]$base) {
     Assert-PlainDirectory $base
-    foreach ($name in 'AssetStudioModCLI','PaintingRuntime') {
+    foreach ($name in 'AssetStudioModCLI','PaintingRuntime','AiUpscale') {
         $dir = Join-Path $base $name
         if (!(Test-Path -LiteralPath $dir)) { continue }
         Assert-PlainDirectory $dir
@@ -58,7 +58,7 @@ function Remove-RestrictedFiles([string]$base) {
             }
         }
         foreach ($item in $all) {
-            if (!$item.PSIsContainer -and $item.Name -in 'fmod.dll','AssetStudioFBXNative.dll') {
+            if (!$item.PSIsContainer -and $item.Name -in 'fmod.dll','AssetStudioFBXNative.dll','vcomp140d.dll') {
                 Remove-Item -LiteralPath $item.FullName -Force
             }
         }
@@ -94,6 +94,9 @@ function Show-Status {
         'PaintingRuntime\python.exe','PaintingRuntime\Lib\site-packages\UnityPy\__init__.py',
         'PaintingRuntime\Lib\site-packages\azurpaint\__init__.py','PaintingRuntime\Lib\site-packages\PIL\Image.py',
         'Voice\vgmstream\vgmstream-cli.exe','Voice\vgmstream\COPYING','Voice\vgmstream\THIRD_PARTY.txt',
+        'AiUpscale\realcugan\realcugan-ncnn-vulkan.exe','AiUpscale\realcugan\LICENSE',
+        'AiUpscale\realcugan\models-pro\up2x-conservative.bin','AiUpscale\realcugan\models-se\up4x-conservative.bin',
+        'AiUpscale\realesrgan\realesrgan-ncnn-vulkan.exe','AiUpscale\realesrgan\LICENSE','AiUpscale\realesrgan\LICENSE-ncnn-vulkan',
         'PreviewRuntime\Live2DCubismCore.dll','PreviewRuntime\spine-csharp.dll') {
         $state = if (Test-Path -LiteralPath (Join-Path $tools $path) -PathType Leaf) { 'OK' } else { 'MISSING' }
         "[$state] tools\$path"
@@ -104,7 +107,7 @@ function Show-Status {
 }
 Show-Status
 if ($CheckOnly) { return }
-if (!$Download -and (Read-Host '下载并安装缺少的 AssetStudioModCLI、Python 与 vgmstream？[y/N]') -notin 'y','yes') { return }
+if (!$Download -and (Read-Host '下载并安装缺少的 AssetStudioModCLI、Python、vgmstream、Real-CUGAN 与 Real-ESRGAN？[y/N]') -notin 'y','yes') { return }
 
 $ProgressPreference = 'SilentlyContinue'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
@@ -153,18 +156,65 @@ function Install-VoiceDecoder {
     }
 }
 
+function Expand-AiEngine($zip,$folder,$prefix,$files) {
+    # Extract only named entries. Never unpack samples, debug CRT or other models.
+    $archive = [IO.Compression.ZipFile]::OpenRead($zip)
+    try {
+        foreach ($file in $files) {
+            if ((Split-Path $file -Leaf) -eq 'vcomp140d.dll') { throw 'Forbidden debug CRT' }
+            $entry = $archive.GetEntry($prefix + $file)
+            if (!$entry) { throw "Missing archive entry: $file" }
+            $dest = Join-Path $folder $file
+            [IO.Directory]::CreateDirectory((Split-Path $dest -Parent)) | Out-Null
+            [IO.Compression.ZipFileExtensions]::ExtractToFile($entry,$dest)
+        }
+    } finally { $archive.Dispose() }
+}
+
+function Install-RealCugan {
+    $zip = "$work\realcugan.zip"
+    Get-CheckedFile 'https://github.com/nihui/realcugan-ncnn-vulkan/releases/download/20220728/realcugan-ncnn-vulkan-20220728-windows.zip' $zip 'C6E08D46C11704B1E3A1ADA9DDD591CB5005F52F132136C8633BA25DEF400E01'
+    $files = @('realcugan-ncnn-vulkan.exe','vcomp140.dll','LICENSE')
+    foreach ($model in 'up2x-conservative','up2x-no-denoise','up4x-conservative','up4x-no-denoise') {
+        $dir = if ($model -like 'up2x-*') { 'models-pro' } else { 'models-se' }
+        $files += "$dir/$model.bin","$dir/$model.param"
+    }
+    Expand-AiEngine $zip "$work\realcugan" 'realcugan-ncnn-vulkan-20220728-windows/' $files
+    if ((Get-FileHash -LiteralPath "$work\realcugan\LICENSE").Hash -ne '0100DDA18FAE09954490A58690D1DDD9355794A0A60DA80609C9A8886CA587C6') {
+        throw 'Unexpected Real-CUGAN license'
+    }
+}
+
+function Install-RealEsrgan {
+    $zip = "$work\realesrgan.zip"
+    Get-CheckedFile 'https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesrgan-ncnn-vulkan-20220424-windows.zip' $zip 'ABC02804E17982A3BE33675E4D471E91EA374E65B70167ABC09E31ACB412802D'
+    $folder = "$work\realesrgan"
+    Expand-AiEngine $zip $folder '' @('realesrgan-ncnn-vulkan.exe','vcomp140.dll',
+        'models/realesrgan-x4plus-anime.bin','models/realesrgan-x4plus-anime.param')
+    $sha = '4A699EC4863D96A91FC265948A0C90033F7E8735D515524DCF3444736406E0C2'
+    try {
+        Get-CheckedFile 'https://raw.githubusercontent.com/xinntao/Real-ESRGAN/v0.2.5.0/LICENSE' "$folder\LICENSE" $sha
+    } catch {
+        if (!$_.Exception.Response -or [int]$_.Exception.Response.StatusCode -ne 404) { throw }
+        Get-CheckedFile 'https://raw.githubusercontent.com/xinntao/Real-ESRGAN/master/LICENSE' "$folder\LICENSE" $sha
+    }
+    Get-CheckedFile 'https://raw.githubusercontent.com/xinntao/Real-ESRGAN-ncnn-vulkan/master/LICENSE' "$folder\LICENSE-ncnn-vulkan" '5ABB941454DE437B0E90D78DCB72E3688F74E14BCD4E24393273CB5CD0E9C937'
+}
+
 # Stage downloads on the same volume. Existing user installations are never cleaned or replaced.
 Assert-PlainDirectory $tools
 $work = Join-Path $tools ('.setup-' + [Guid]::NewGuid().ToString('N'))
 [IO.Directory]::CreateDirectory($work) | Out-Null
 try {
-    foreach ($name in 'AssetStudioModCLI','PaintingRuntime','Voice\vgmstream') {
+    foreach ($name in 'AssetStudioModCLI','PaintingRuntime','Voice\vgmstream','AiUpscale\realcugan','AiUpscale\realesrgan') {
         $to = Join-Path $tools $name
         if (Test-Path -LiteralPath $to) { Write-Output "保留已有目录 $to"; continue }
         switch ($name) {
             'AssetStudioModCLI' { Install-AssetStudio }
             'PaintingRuntime' { Install-PaintingRuntime }
             'Voice\vgmstream' { Install-VoiceDecoder }
+            'AiUpscale\realcugan' { Install-RealCugan }
+            'AiUpscale\realesrgan' { Install-RealEsrgan }
         }
         Remove-RestrictedFiles $work
         if ($name -eq 'PaintingRuntime') {

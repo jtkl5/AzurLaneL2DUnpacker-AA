@@ -88,6 +88,7 @@ function Copy-BundleTool([string]$from, [string]$to) {
     [IO.Directory]::CreateDirectory($to) | Out-Null
     foreach ($item in Get-ChildItem -LiteralPath $from -Force) {
         if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Linked tool: $item" }
+        if ($item.Name -eq 'vcomp140d.dll') { throw "Forbidden debug CRT: $item" }
         if ($item.Name -in 'tests','__pycache__' -or $item.Extension -eq '.pyc') { continue }
         if ($item.Name -eq 'runtime' -and (Split-Path $from -Leaf) -eq 'CharacterSearch') { continue }
         $dest = Join-Path $to $item.Name
@@ -103,7 +104,7 @@ function Get-BundleFiles([string]$folder, [string]$stage = $folder) {
         if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
             $item.Name -like 'fmod*' -or $item.Name -like 'pyfmodex*' -or $item.Extension -eq '.pyc' -or
             $item.Name -in 'tests','__pycache__','unitypy-1.25.0.dist-info','AGENTS.md','路径规划.md',
-                'AssetStudioFBXNative.dll','win-x86','Live2DCubismCore.dll',
+                'vcomp140d.dll','AssetStudioFBXNative.dll','win-x86','Live2DCubismCore.dll',
                 'Output','CardCache','VoiceCache','scratch','settings.json','skin-catalog.json' -or
             $item.Name -like '*.checked' -or
             (!$table -and ($item.Name -in $localTables -or $item.Name -eq 'wiki-tags.json' -or
@@ -159,6 +160,31 @@ function New-ReleaseBundle {
             Copy-BundleTool $source "$tools\$dir"
         }
         & "$PSScriptRoot\setup-tools.ps1" -StripProprietary $tools
+        foreach ($kind in 'realcugan','realesrgan') {
+            $src = "$root\tools\AiUpscale\$kind"
+            if (!(Test-Path -LiteralPath $src -PathType Container)) { continue }
+            $required = @("$kind-ncnn-vulkan.exe",'LICENSE','vcomp140.dll')
+            if ($kind -eq 'realesrgan') {
+                $required += 'LICENSE-ncnn-vulkan','models\realesrgan-x4plus-anime.bin','models\realesrgan-x4plus-anime.param'
+            } else {
+                foreach ($model in 'up2x-conservative','up2x-no-denoise','up4x-conservative','up4x-no-denoise') {
+                    $dir = if ($model -like 'up2x-*') { 'models-pro' } else { 'models-se' }
+                    $required += "$dir\$model.bin","$dir\$model.param"
+                }
+            }
+            foreach ($file in $required) {
+                $dest = "$tools\AiUpscale\$kind\$file"
+                if (!(Test-Path -LiteralPath $dest -PathType Leaf) -or
+                    (Get-FileHash -LiteralPath "$src\$file").Hash -ne (Get-FileHash -LiteralPath $dest).Hash) {
+                    throw "Bundle engine mismatch: $kind\$file"
+                }
+            }
+            foreach ($file in Get-ChildItem -LiteralPath "$tools\AiUpscale\$kind" -Recurse -File -Force) {
+                if ($file.FullName.Substring("$tools\AiUpscale\$kind\".Length) -notin $required) {
+                    throw "Unexpected engine file: $file"
+                }
+            }
+        }
         foreach ($rel in 'LICENSE','README.md','使用说明.txt','docs\THIRD_PARTY_NOTICES.md','scripts\fetch-data.ps1','data\README.md') {
             [IO.Directory]::CreateDirectory((Split-Path "$stage\$rel" -Parent)) | Out-Null
             [IO.File]::Copy("$root\$rel","$stage\$rel")
@@ -239,13 +265,13 @@ foreach ($dir in 'AiUpscale','CharacterSearch','PaintingExtractor','Voice','Wiki
     }
 }
 
-$forbidden = @('tests','AGENTS.md','路径规划.md','fmod*','*FBX*','Live2DCubismCore*','spine-csharp*','ship_skin_words*','oath-lines*',
+$forbidden = @('vcomp140d.dll','realcugan*','realesrgan*','tests','AGENTS.md','路径规划.md','fmod*','*FBX*','Live2DCubismCore*','spine-csharp*','ship_skin_words*','oath-lines*',
     'wiki-tags.json','names.json','live-catalog.json','spine-catalog.json','expression-catalog.json','spine-state.json','skin-catalog.json','voice-map*','voice-lines*',
     'interaction-actions.json','interaction-states.json','settings.json','preview-*.txt','app-icon.png')
 # Match either path separator, including doubled backslashes in source literals.
-$personal = '(?i)(?:F:[\\/]+(?:huyu|MuMuPlayer)|C:[\\/]+Users[\\/]+Administrator|新建文[件]夹)'
+$personal = '(?i)(?:\b[A-Z]:[\\/]+(?:Users|Downloads|Documents and Settings)[\\/]+|\bF:[\\/]+(?!/)|新建文[件]夹)'
 function Assert-PublicFile($item,$relative) {
-    if (!$allow.ContainsKey($relative) -or $item.Extension -match '^\.(exe|dll|pyd|pdb|onnx|rar|zip)$') {
+    if (!$allow.ContainsKey($relative) -or $item.Extension -match '^\.(exe|dll|pyd|pdb|onnx|bin|param|rar|zip)$') {
         throw "Unexpected or binary file: $relative"
     }
     foreach ($pattern in $forbidden) {

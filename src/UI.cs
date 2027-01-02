@@ -495,7 +495,11 @@ namespace AzurLaneL2D
             t.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
             t.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             t.RowStyles.Add(new RowStyle(SizeType.Absolute, PreviewTheme.Px(this, 37)));
+            foreach (int height in new[] { 36, 38, 40 })
+                t.RowStyles.Add(new RowStyle(SizeType.Absolute, PreviewTheme.Px(this, height)));
             t.RowStyles.Add(new RowStyle(SizeType.Absolute, PreviewTheme.Px(this, 37)));
+            foreach (int height in new[] { 36, 38, 40 })
+                t.RowStyles.Add(new RowStyle(SizeType.Absolute, PreviewTheme.Px(this, height)));
             t.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
 
             Label l1 = new Label();
@@ -1384,6 +1388,8 @@ namespace AzurLaneL2D
                     _config.ExperimentalAiTextures = dlg.EnableAi;
                     _config.ExperimentalImageSearch = dlg.EnableImageSearch;
                     if (!dlg.EnableImageSearch) LeaveImageRole();
+                    _config.ExperimentalRealEsrgan = dlg.EnableRealEsrgan;
+                    _config.RealEsrganPath = dlg.RealEsrganPath;
                     _config.Waifu2xPath = dlg.EnginePath;
                     _config.SaveQuiet();
                     if (dlg.UpdateLive) SyncLiveConfig();
@@ -2363,6 +2369,10 @@ namespace AzurLaneL2D
         public bool EnableDetail { get { return detail.Checked; } }
         private readonly CheckBox ai = new CheckBox();
         private readonly TextBox engine = new TextBox();
+        private readonly CheckBox anime = new CheckBox { Name = "EnableRealEsrgan" };
+        private readonly TextBox animePath = new TextBox { ReadOnly = true, Name = "RealEsrganPath" };
+        public bool EnableRealEsrgan { get { return anime.Checked; } }
+        public string RealEsrganPath { get { return animePath.Text.Trim(); } }
         public bool EnableAi { get { return ai.Checked; } }
         public string EnginePath { get { return engine.Text.Trim().Trim('"'); } }
         public string CliPath { get; private set; }
@@ -2381,12 +2391,12 @@ namespace AzurLaneL2D
             MinimizeBox = false;
             ShowInTaskbar = false;
 
-            UiTheme.FitWindow(this, 740, 468, 740, 468, false);
+            UiTheme.FitWindow(this, 800, 588, 800, 568, false);
             TableLayoutPanel t = new TableLayoutPanel();
             t.Dock = DockStyle.Fill;
             t.BackColor = UiTheme.Card;
             t.ColumnCount = 3;
-            t.RowCount = 11;
+            t.RowCount = 14;
             t.Padding = PreviewTheme.Insets(this, 18, 16, 18, 12);
             t.Margin = new Padding(0);
             int labelWidth = Math.Max(TextRenderer.MeasureText("AssetStudioModCLI", Font).Width,
@@ -2402,6 +2412,8 @@ namespace AzurLaneL2D
             t.RowStyles.Add(new RowStyle(SizeType.Absolute, PreviewTheme.Px(this, 44)));
             t.RowStyles.Add(new RowStyle(SizeType.Absolute, PreviewTheme.Px(this, 38)));
             t.RowStyles.Add(new RowStyle(SizeType.Absolute, PreviewTheme.Px(this, 37)));
+            foreach (int height in new[] { 36, 38, 40 })
+                t.RowStyles.Add(new RowStyle(SizeType.Absolute, PreviewTheme.Px(this, height)));
             t.RowStyles.Add(new RowStyle(SizeType.Absolute, PreviewTheme.Px(this, 34)));
             t.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             t.RowStyles.Add(new RowStyle(SizeType.Absolute, PreviewTheme.Px(this, 38)));
@@ -2545,15 +2557,56 @@ namespace AzurLaneL2D
             engine.TextChanged += delegate { refreshAi(); };
             ai.CheckedChanged += delegate { refreshAi(); };
             refreshAi();
+            anime.Text = "实验性功能  ·  启用 Real-ESRGAN Anime 6B 超分（静态立绘与 Live2D）";
+            anime.Checked = config.ExperimentalRealEsrgan;
+            anime.AutoSize = true;
+            anime.Anchor = AnchorStyles.Left;
+            t.Controls.Add(anime, 0, 8);
+            t.SetColumnSpan(anime, 3);
+            t.Controls.Add(new Label { Text = "Real-ESRGAN 引擎", Anchor = AnchorStyles.Left, AutoSize = true }, 0, 9);
+            animePath.Text = config.RealEsrganPath ?? "";
+            animePath.Dock = DockStyle.Fill;
+            animePath.Margin = _txtCli.Margin;
+            animePath.BorderStyle = BorderStyle.FixedSingle;
+            t.Controls.Add(animePath, 1, 9);
+            var actions = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = Padding.Empty, Anchor = AnchorStyles.Left };
+            var choose = UiTheme.MakeButton("选择…", false, 70, 28);
+            var bundled = UiTheme.MakeButton("使用内置", false, 82, 28);
+            bundled.Name = "BundledRealEsrgan";
+            var remove = UiTheme.MakeButton("清除", false, 62, 28);
+            actions.Controls.AddRange(new Control[] { choose, bundled, remove });
+            t.Controls.Add(actions, 2, 9);
+            var state = new Label { Name = "RealEsrganStatus", Dock = DockStyle.Fill, ForeColor = UiTheme.Muted,
+                TextAlign = ContentAlignment.MiddleLeft, Margin = Padding.Empty };
+            t.Controls.Add(state, 0, 10);
+            t.SetColumnSpan(state, 3);
+            Action refreshAnime = delegate {
+                actions.Enabled = animePath.Enabled = anime.Checked;
+                remove.Enabled = RealEsrganPath.Length > 0;
+                state.Text = !anime.Checked ? "关闭后隐藏预览中的 Real-ESRGAN 选项，已有缓存不受影响。静态立绘内置 Real-CUGAN 始终可用。"
+                    : ExperimentalAi.ValidateRealEsrgan(RealEsrganPath.Length == 0 ? AppPaths.BundledRealEsrganPath : RealEsrganPath)
+                        ?? "已就绪（realesrgan-x4plus-anime）。静态立绘「AI 超分」菜单与 Live2D「画面」菜单均可选用。";
+                if (RealEsrganPath.Length == 0) state.Text += " 路径留空自动使用内置。";
+            };
+            choose.Click += delegate {
+                using (var dlg = new OpenFileDialog { Filter = "Real-ESRGAN|" + ExperimentalAi.RealEsrganFileName,
+                    InitialDirectory = GetDir(RealEsrganPath), CheckFileExists = true, RestoreDirectory = true })
+                    if (dlg.ShowDialog(this) == DialogResult.OK) animePath.Text = dlg.FileName;
+            };
+            bundled.Click += delegate { animePath.Clear(); refreshAnime(); };
+            remove.Click += delegate { animePath.Clear(); };
+            anime.CheckedChanged += delegate { refreshAnime(); };
+            animePath.TextChanged += delegate { refreshAnime(); };
+            refreshAnime();
             imageSearch.Text = "实验性功能  ·  以图搜角色";
             imageSearch.Anchor = AnchorStyles.Left;
             imageSearch.AutoSize = true;
             imageSearch.Checked = config.ExperimentalImageSearch;
-            t.Controls.Add(imageSearch, 0, 8);
+            t.Controls.Add(imageSearch, 0, 11);
             t.SetColumnSpan(imageSearch, 3);
             var imageNote = new Label { Dock = DockStyle.Fill, AutoSize = true, MinimumSize = new Size(0, PreviewTheme.Px(this, 34)), ForeColor = UiTheme.Muted,
                 TextAlign = ContentAlignment.MiddleLeft, Margin = Padding.Empty };
-            t.Controls.Add(imageNote, 0, 9);
+            t.Controls.Add(imageNote, 0, 12);
             t.SetColumnSpan(imageNote, 3);
             Action updateImageNote = delegate {
                 string missing = imageSearch.Checked ? ImageSearch.Missing() : null;
@@ -2562,7 +2615,7 @@ namespace AzurLaneL2D
             };
             imageSearch.CheckedChanged += delegate { updateImageNote(); };
             updateImageNote();
-            t.Controls.Add(bottom, 0, 10);
+            t.Controls.Add(bottom, 0, 13);
             t.SetColumnSpan(bottom, 3);
             Controls.Add(t);
         }

@@ -106,6 +106,16 @@ Copyright (c) 2019-2021 bloc97，MIT License。[Anime4K 上游仓库](https://gi
 
 清单针对贴图路径固定 UnityPy 1.25.4，覆盖 azurpaint 1.0.6 声明的 1.25.0 依赖。安装时使用 `--no-deps` 并逐项安装所需依赖，跳过 UnityPy 音频后端 fmod_toolkit、pyfmodex 和专有 `fmod.dll`。脚本在目标副本中移除 `UnityPy/export/__init__.py` 对 AudioClipConverter 的预加载，避免贴图读取依赖音频组件。`tools/Voice/extract_voice.py` 使用 Python 标准库调用 vgmstream。此环境不支持 UnityPy 的 FMOD 音频导出。
 
+## Real-CUGAN（realcugan-ncnn-vulkan）
+
+[nihui 的 NCNN Vulkan 实现](https://github.com/nihui/realcugan-ncnn-vulkan/releases/tag/20220728)使用 [bilibili 的 Real-CUGAN](https://github.com/bilibili/ailab/tree/main/Real-CUGAN)。发行包采用 20220728 Windows 版，随包 MIT License 原文署名为 Copyright (c) 2019 nihui。除引擎和发布版运行库外，仅保留新一代 `models-pro` 的 2× 和 `models-se` 的 4× conservative 与 no-denoise 权重及参数，供静态立绘和 Live2D 离线 AI 超分使用。许可全文见发行包 tools/AiUpscale/realcugan/LICENSE。Git 源码快照不含引擎二进制或模型。
+
+## Real-ESRGAN Anime 6B（realesrgan-ncnn-vulkan）
+
+[Real-ESRGAN 项目与模型](https://github.com/xinntao/Real-ESRGAN/releases/tag/v0.2.5.0)采用 BSD-3-Clause License，Copyright (c) 2021, Xintao Wang。[ncnn-vulkan 封装](https://github.com/xinntao/Real-ESRGAN-ncnn-vulkan)采用 MIT License，随附原文分别署名 Copyright (c) 2021 Xintao Wang 和 Copyright (c) 2019 nihui。
+
+发行包采用 v0.2.5.0 / 20220424 Windows 版，只保留 realesrgan-x4plus-anime 模型及参数。在 tools/AiUpscale/realesrgan/ 中完整附带 LICENSE 和 LICENSE-ncnn-vulkan。两套引擎均保留发布版 vcomp140.dll，排除不可再分发的调试库 vcomp140d.dll。Git 源码快照不含引擎二进制或权重。
+
 ## 外部可选工具与社区数据
 
 - [waifu2x-ncnn-vulkan](https://github.com/nihui/waifu2x-ncnn-vulkan)（[MIT](https://github.com/nihui/waifu2x-ncnn-vulkan/blob/master/LICENSE)）由用户另行下载。其模型、Vulkan 组件和生成的 AI 贴图不随源码分发。以图搜角色另需用户自行准备 NumPy、ONNX Runtime、Pillow 和获准使用的模型，见[独立环境说明](../tools/CharacterSearch/README.md)。

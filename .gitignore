@@ -19,6 +19,8 @@ preview-*.txt
 *.onnx
 __pycache__/
 *.pyc
+tools/AiUpscale/realcugan/
+tools/AiUpscale/realesrgan/
 tools/AssetStudioModCLI/
 tools/PaintingRuntime/
 tools/PreviewRuntime/

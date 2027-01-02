@@ -21,7 +21,8 @@ namespace AzurLaneL2D
         private void SetupQuality()
         {
             var config = AppConfig.Load();
-            surface.UseAiTextures = !spine && config.ExperimentalAiTextures;
+            bool hasRealCugan = !spine && ExperimentalAi.ValidateRealCugan(ExperimentalAi.ResolveRealCugan(config)) == null;
+            surface.UseAiTextures = !spine && (hasRealCugan || config.ExperimentalAiTextures || config.ExperimentalRealEsrgan);
             int saved;
             try
             {
