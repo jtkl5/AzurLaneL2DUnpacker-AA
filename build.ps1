@@ -6,7 +6,7 @@ $root = $PSScriptRoot
 $src = Join-Path $root 'src'
 $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 if (-not (Test-Path $csc)) { throw "csc.exe not found: $csc (requires 64-bit .NET Framework 4.8)" }
-$files = @((Join-Path $src 'LiveCatalog.cs'),(Join-Path $src 'Immersive.cs'),(Join-Path $src 'InteractionSequence.cs'),(Join-Path $src 'InteractionEvents.cs'),(Join-Path $src 'FramePacer.cs'))
+$files = @((Join-Path $src 'L2dRuleEngine.cs'),(Join-Path $src 'LiveCatalog.cs'),(Join-Path $src 'Immersive.cs'),(Join-Path $src 'InteractionSequence.cs'),(Join-Path $src 'InteractionEvents.cs'),(Join-Path $src 'FramePacer.cs'))
 foreach ($name in 'Core.cs','DataFetcher.cs','PreviewTheme.cs','LoadingArt.cs','AssetLayout.cs','SkinFinder.cs','Gallery.cs','ImageSearch.cs','ImageSearchForm.cs','WikiTags.cs','SkinCardGrid.cs','SkinFinderForm.cs','PreviewModel.cs','SpineModel.cs','CubismModel.cs','ModelSurface.cs','TextureFilter.cs','PictureQuality.cs','ExperimentalAi.cs','TextureUpscale.cs','LivePreview.cs','MotionPicker.cs','InteractionPanel.cs','InteractionProfile.cs','HitDetection.cs','VoicePlayer.cs','VoiceSource.cs','PaintingPreview.cs','UI.cs','Program.cs') {
     $p = Join-Path $src $name
     if (-not (Test-Path $p)) { throw "missing source: $p" }

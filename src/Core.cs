@@ -273,7 +273,20 @@ namespace AzurLaneL2D
             return new NameMapping(map);
         }
 
+        internal static string CleanDisplayName(string raw)
+        {
+            if (string.IsNullOrEmpty(raw)) return raw;
+            string name = Regex.Replace(raw.Trim(), @"(?:\[\d+\])+$", "").Trim();
+            return Regex.Replace(name, @"^.*?\.\s*皮肤\d+\s+(.+)$", "$1").Trim();
+        }
+
         public string Lookup(string assetName, out bool approximate)
+        {
+            return CleanDisplayName(LookupRaw(assetName, out approximate));
+        }
+
+        // Keep ship names and aliases from older imports searchable.
+        internal string LookupRaw(string assetName, out bool approximate)
         {
             approximate = false;
             if (string.IsNullOrEmpty(assetName)) return null;
@@ -793,7 +806,8 @@ namespace AzurLaneL2D
             string nameInJson = GetValue(root, "Name") as string;
             info.NameInJson = nameInJson;
             bool approximate = false;
-            string display = names != null ? names.Lookup(assetName, out approximate) : null;
+            string rawName = names != null ? names.LookupRaw(assetName, out approximate) : null;
+            string display = NameMapping.CleanDisplayName(rawName);
             if (string.IsNullOrEmpty(display) && !string.IsNullOrEmpty(nameInJson) &&
                 !string.Equals(nameInJson, assetName, StringComparison.OrdinalIgnoreCase))
             {
@@ -864,7 +878,7 @@ namespace AzurLaneL2D
             }
 
             info.TotalBytes = DirectorySize(info.FolderPath);
-            info.SearchText = ((info.AssetName ?? "") + " " + (info.DisplayName ?? "") + " " + (info.FolderPath ?? "") + " " + (info.MocFileName ?? "") + " " + info.KindLabel).ToLowerInvariant();
+            info.SearchText = ((info.AssetName ?? "") + " " + rawName + " " + (info.DisplayName ?? "") + " " + (info.FolderPath ?? "") + " " + (info.MocFileName ?? "") + " " + info.KindLabel).ToLowerInvariant();
             return info;
         }
 
@@ -959,7 +973,8 @@ namespace AzurLaneL2D
                     string baseName = isFace ? m.Groups["base"].Value : fileName;
                     string expression = isFace ? m.Groups["expr"].Value : "";
                     bool approximate = false;
-                    string display = names != null ? names.Lookup(baseName, out approximate) : null;
+                    string rawName = names != null ? names.LookupRaw(baseName, out approximate) : null;
+                    string display = NameMapping.CleanDisplayName(rawName);
                     if (isFace)
                     {
                         if (!string.IsNullOrEmpty(display)) display = display + "【表情 " + expression + "】";
@@ -981,7 +996,7 @@ namespace AzurLaneL2D
                     if (!TryReadPngSize(file, out w, out h)) continue;
                     info.ImageWidth = w;
                     info.ImageHeight = h;
-                    info.SearchText = ((info.AssetName ?? "") + " " + (info.DisplayName ?? "") + " " + info.KindLabel + " " + (info.FolderPath ?? "")).ToLowerInvariant();
+                    info.SearchText = ((info.AssetName ?? "") + " " + rawName + " " + (info.DisplayName ?? "") + " " + info.KindLabel + " " + (info.FolderPath ?? "")).ToLowerInvariant();
                     list.Add(info);
                 }
                 catch { }
@@ -1148,7 +1163,8 @@ namespace AzurLaneL2D
                     }
 
                     bool approximate = false;
-                    string display = names != null ? names.Lookup(baseName, out approximate) : null;
+                    string rawName = names != null ? names.LookupRaw(baseName, out approximate) : null;
+                    string display = NameMapping.CleanDisplayName(rawName);
                     ModelInfo info = new ModelInfo();
                     info.AssetName = baseName;
                     info.Kind = "spine";
@@ -1182,7 +1198,7 @@ namespace AzurLaneL2D
                         info.ImageWidth = w;
                         info.ImageHeight = h;
                     }
-                    info.SearchText = ((info.AssetName ?? "") + " " + (info.DisplayName ?? "") + " " + info.KindLabel + " " + (info.FolderPath ?? "") + " " + (info.MocFileName ?? "")).ToLowerInvariant();
+                    info.SearchText = ((info.AssetName ?? "") + " " + rawName + " " + (info.DisplayName ?? "") + " " + info.KindLabel + " " + (info.FolderPath ?? "") + " " + (info.MocFileName ?? "")).ToLowerInvariant();
                     if (layers.Length > 1) info.SearchText += " " + string.Join(" ", layers.Select(SpineName)).ToLowerInvariant();
                     scanned.Add(info);
                 }

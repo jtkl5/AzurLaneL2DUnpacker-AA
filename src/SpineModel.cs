@@ -98,7 +98,112 @@ namespace AzurLaneL2D
         }
     }
 
-    internal sealed class LayeredPainting : PreviewModel
+    internal abstract class SpineTouchModel : PreviewModel
+    {
+        internal enum TouchPart { None, Head, Torso, Chest, Arm }
+        internal abstract SpineModel[] TouchLayers { get; }
+        internal sealed class Region
+        {
+            internal int Group = -1;
+            internal readonly List<Mesh> Pieces = new List<Mesh>();
+            internal double Maximum, MaxBoxArea, Area, Dx, Dy, Limit;
+            internal RectangleF Box;
+        }
+
+        private readonly Dictionary<string, Region> regions = new Dictionary<string, Region>();
+        protected void ResetRegions() { regions.Clear(); }
+
+        private Region Gather(TouchPart part)
+        {
+            var region = new Region();
+            var layers = TouchLayers;
+            for (int i = layers.Length - 1; i >= 0; --i) layers[i].Collect(part, region);
+            // A thin clipping remnant may have many overlapping triangles.
+            region.Pieces.RemoveAll(m => m.HitArea < region.Maximum * .02 ||
+                m.HitBounds.Width*m.HitBounds.Height < region.MaxBoxArea * .02);
+            foreach (var mesh in region.Pieces)
+            {
+                var raw = mesh.HitBounds;
+                region.Box = region.Box.IsEmpty ? raw : RectangleF.Union(region.Box, raw);
+                region.Area += mesh.HitArea;
+            }
+            return region;
+        }
+
+        private Region Resolve(string id)
+        {
+            Region r;
+            if (string.IsNullOrEmpty(id)) return null;
+            if (regions.TryGetValue(id, out r)) return r;
+            switch (id)
+            {
+                case "TouchHead": r = Gather(TouchPart.Head); break;
+                case "TouchBody": r = Gather(TouchPart.Torso); break;
+                case "TouchSpecial":
+                    r = Gather(TouchPart.Chest);
+                    if (r.Area > 0) break;
+                    r = Gather(TouchPart.Torso);
+                    bool arm = r.Area == 0;
+                    if (arm) r = Gather(TouchPart.Arm);
+                    if (r.Area == 0) break;
+                    var head = Resolve("TouchHead");
+                    var b = r.Box;
+                    double dx = (head.Box.Left + head.Box.Right - b.Left - b.Right) / 2;
+                    double dy = (head.Box.Top + head.Box.Bottom - b.Top - b.Bottom) / 2;
+                    double length = Math.Sqrt(dx*dx + dy*dy);
+                    if (arm || head.Area == 0 || length < .001 * Math.Max(b.Width,b.Height))
+                    {
+                        dx = 0; dy = 1; length = 1;
+                    }
+                    r.Dx = dx / length;
+                    r.Dy = dy / length;
+                    HitDetection.Slice(r, arm ? .48 : .44);
+                    break;
+                default: return null;
+            }
+            regions[id] = r;
+            return r;
+        }
+
+        internal override bool TryTouchBounds(string drawable, out RectangleF bounds)
+        {
+            var r = Resolve(drawable);
+            bounds = RectangleF.Empty;
+            if (r == null || r.Area <= 0) return false;
+            var b = r.Box;
+            bounds = RectangleF.FromLTRB((Origin.X+b.Left)/Size.X, (Origin.Y-b.Bottom)/Size.Y,
+                (Origin.X+b.Right)/Size.X, (Origin.Y-b.Top)/Size.Y);
+            return true;
+        }
+
+        internal override bool TryTouchContains(string drawable, PointF canvasPoint, out double area)
+        {
+            var r = Resolve(drawable);
+            area = r == null ? 0 : r.Area / (Size.X * Size.Y);
+            if (area <= 0) return false;
+            double x = canvasPoint.X * Size.X - Origin.X, y = Origin.Y - canvasPoint.Y * Size.Y;
+            if (x*r.Dx + y*r.Dy < r.Limit) return false;
+            foreach (var mesh in r.Pieces)
+                if (HitDetection.ContainsModelPoint(mesh, x, y)) return true;
+            return false;
+        }
+
+        internal override bool TryTouchAnchor(string drawable, RectangleF viewRect, out PointF anchor)
+        {
+            var r = Resolve(drawable);
+            anchor = PointF.Empty;
+            if (r == null || r.Area <= 0) return false;
+            var view = RectangleF.FromLTRB(viewRect.Left*Size.X-Origin.X, Origin.Y-viewRect.Bottom*Size.Y,
+                viewRect.Right*Size.X-Origin.X, Origin.Y-viewRect.Top*Size.Y);
+            RectangleF box;
+            PointF p;
+            if (HitDetection.Measure(r, view, out box, out p) <= 0) return false;
+            anchor = new PointF((Origin.X+p.X)/Size.X, (Origin.Y-p.Y)/Size.Y);
+            return true;
+        }
+    }
+
+    internal sealed class LayeredPainting : SpineTouchModel
     {
         private readonly List<SpineModel> layers = new List<SpineModel>();
 
@@ -127,6 +232,7 @@ namespace AzurLaneL2D
                 var rect = new RectangleF(-layer.Origin.X, layer.Origin.Y - layer.Size.Y, layer.Size.X, layer.Size.Y);
                 bounds = bounds.IsEmpty ? rect : RectangleF.Union(bounds, rect);
             }
+            touchLayers = layers.ToArray();
             if (bounds.IsEmpty) throw new InvalidDataException("所有 Spine 图层均无可显示范围，请检查资源是否完整。");
             Size = new PointF(bounds.Width, bounds.Height);
             Origin = new PointF(-bounds.Left, bounds.Bottom);
@@ -137,19 +243,8 @@ namespace AzurLaneL2D
             for (int i = 0; i < Order.Length; i++) Order[i] = i;
         }
 
-        internal override bool TryTouchBounds(string drawable, out RectangleF bounds)
-        {
-            // The child skeletons share world units but have independent atlas frames.
-            for (int i = layers.Count - 1; i >= 0; i--)
-                if (layers[i].TryTouchBoundsInFrame(this, drawable, out bounds)) return true;
-            if (drawable == "TouchSpecial" && TryTouchBounds("TouchBody", out bounds))
-            {
-                bounds = SpineModel.UpperTorso(bounds);
-                return true;
-            }
-            bounds = RectangleF.Empty;
-            return false;
-        }
+        internal override SpineModel[] TouchLayers { get { return touchLayers; } }
+        private readonly SpineModel[] touchLayers;
 
         public override float SelectClip(Clip clip)
         {
@@ -160,6 +255,7 @@ namespace AzurLaneL2D
 
         public override void Apply(float time)
         {
+            ResetRegions();
             foreach (var layer in layers) layer.Apply(time);
         }
 
@@ -247,7 +343,7 @@ namespace AzurLaneL2D
         }
     }
 
-    internal sealed class SpineModel : PreviewModel
+    internal sealed class SpineModel : SpineTouchModel
     {
         private sealed class Pages : TextureLoader
         {
@@ -315,7 +411,7 @@ namespace AzurLaneL2D
         }
 
         private readonly int textureOffset;
-        private enum TouchPart { None, Head, Torso, Chest, Arm }
+        
         private readonly TouchPart[] touchParts;
         private readonly Mesh[] meshesBySlot;
 
@@ -323,63 +419,29 @@ namespace AzurLaneL2D
         {
             box = RectangleF.Empty;
             var mesh = meshesBySlot[index];
-            if (mesh == null || mesh.Alpha <= .01f || mesh.Flags != 0 || mesh.Indices.Length == 0) return false;
-            float left = float.PositiveInfinity, bottom = float.PositiveInfinity;
-            float right = float.NegativeInfinity, top = float.NegativeInfinity;
-            IncludeMesh(mesh, ref left, ref bottom, ref right, ref top);
-            if (!(right > left && top > bottom)) return false;
-            box = RectangleF.FromLTRB(left, bottom, right, top);
-            return true;
+            return mesh != null && mesh.Alpha > .01f && mesh.Flags == 0 && mesh.Indices != null &&
+                mesh.Indices.Length > 0 && HitDetection.TryRawDrawableBounds(mesh, out box);
         }
 
-        // A close-up can cover the original pose without hiding its slots.
-        // Follow the frontmost matching mesh in the current draw order.
-        internal override bool TryTouchBounds(string drawable, out RectangleF bounds)
-        {
-            if (TryTouchBoundsInFrame(this, drawable, out bounds)) return true;
-            if (drawable != "TouchSpecial" || !TryTouchBoundsInFrame(this, "TouchBody", out bounds))
-                return false;
-            bounds = UpperTorso(bounds);
-            return true;
-        }
+        private readonly int[] groups;
+        private readonly SpineModel[] touchLayers;
+        internal override SpineModel[] TouchLayers { get { return touchLayers; } }
 
-        internal static RectangleF UpperTorso(RectangleF torso)
+        internal void Collect(TouchPart target, Region region)
         {
-            torso.Height *= .44f;
-            return torso;
-        }
-
-        internal bool TryTouchBoundsInFrame(PreviewModel frame, string drawable, out RectangleF bounds)
-        {
-            bounds = RectangleF.Empty;
-            TouchPart target;
-            switch (drawable)
-            {
-                case "TouchHead": target = TouchPart.Head; break;
-                case "TouchBody": target = TouchPart.Torso; break;
-                case "TouchSpecial": target = TouchPart.Chest; break;
-                default: return false;
-            }
             var slots = skeleton.DrawOrder.AppliedPose;
-            for (int i = slots.Count - 1; i >= 0; i--)
+            for (int i = slots.Count - 1; i >= 0; --i)
             {
+                int slot = slots.Items[i].Data.Index;
+                if (touchParts[slot] != target || region.Group >= 0 && groups[slot] != region.Group) continue;
                 var mesh = Meshes[i];
-                if (mesh.Alpha <= .01f || mesh.Indices.Length == 0) continue;
-                var part = touchParts[slots.Items[i].Data.Index];
-                bool shoulder = target == TouchPart.Chest && part == TouchPart.Arm;
-                if (part != target && (!shoulder || !bounds.IsEmpty)) continue;
-                float left = float.PositiveInfinity, bottom = float.PositiveInfinity;
-                float right = float.NegativeInfinity, top = float.NegativeInfinity;
-                IncludeMesh(mesh, ref left, ref bottom, ref right, ref top);
-                if (!(right > left && top > bottom)) continue;
-                // An upper arm is anchored near the shoulder, a torso at its center.
-                if (shoulder)
-                    bottom = top - (top - bottom) * .48f;
-                bounds = RectangleF.FromLTRB((frame.Origin.X + left) / frame.Size.X, (frame.Origin.Y - top) / frame.Size.Y,
-                    (frame.Origin.X + right) / frame.Size.X, (frame.Origin.Y - bottom) / frame.Size.Y);
-                if (!shoulder) return true;
+                RectangleF raw;
+                if (!SlotBounds(slot, out raw)) continue;
+                region.Group = groups[slot];
+                region.Pieces.Add(mesh);
+                region.Maximum = Math.Max(region.Maximum, mesh.HitArea);
+                region.MaxBoxArea = Math.Max(region.MaxBoxArea, raw.Width*raw.Height);
             }
-            return !bounds.IsEmpty;
         }
 
         private static TouchPart ClassifySlot(string name)
@@ -390,7 +452,7 @@ namespace AzurLaneL2D
             name = Regex.Replace(name, @"^(?:(?:[0-9]+|zb|yb|left|right|l|r)_)+", "");
             name = Regex.Replace(name, @"(?:_[0-9]+)+$", "");
             name = Regex.Replace(name, @"^(head|face|body|chest|breast|xiong|shenti|qugan)(?:_?[lr])?[0-9]+$", "$1");
-            name = Regex.Replace(name, @"^(shenti|xiong|qugan|body|head|face|lian)_?[ablr]$", "$1");
+            name = Regex.Replace(name, @"^(breast|chest|shenti|xiong|qugan|body|head|face|lian)_?[ablr]$", "$1");
             switch (name)
             {
                 case "face": case "head": case "lian": case "tou": case "脸": case "头":
@@ -478,11 +540,15 @@ namespace AzurLaneL2D
             }
             Meshes = new Mesh[data.Slots.Count];
             meshesBySlot = new Mesh[Meshes.Length];
+            touchLayers = new[] { this };
+            groups = new int[data.Slots.Count];
             touchParts = new TouchPart[data.Slots.Count];
             Order = new int[Meshes.Length];
             for (int i = 0; i < Meshes.Length; i++)
             {
-                touchParts[i] = ClassifySlot(data.Slots.Items[i].Name);
+                string label = data.Slots.Items[i].Name.Trim();
+                int.TryParse(Regex.Match(label, @"^[0-9]+(?=[_-])").Value, out groups[i]);
+                touchParts[i] = ClassifySlot(label);
                 Meshes[i] = new Mesh();
                 Order[i] = i;
             }
@@ -565,6 +631,7 @@ namespace AzurLaneL2D
 
         public override void Apply(float time)
         {
+            ResetRegions();
             skeleton.SetupPose();
             float delta = time - previousTime;
             bool reset = previousTime < 0 || delta < 0 || delta > 0.25f;
@@ -578,6 +645,7 @@ namespace AzurLaneL2D
             {
                 var slot = order.Items[i];
                 Mesh mesh = Meshes[i];
+                mesh.HitMeasured = false;
                 meshesBySlot[slot.Data.Index] = mesh;
                 mesh.Alpha = 0;
                 if (slot.Bone.Active) UpdateMesh(slot, mesh);

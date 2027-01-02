@@ -149,6 +149,18 @@ namespace AzurLaneL2D
         private readonly Dictionary<string, int> partIds = new Dictionary<string, int>();
         public string DirectoryPath { get; private set; }
         public string Key { get; private set; }
+        internal LiveSkinSnapshot Snapshot { get; private set; }
+        internal LiveEntry RuleEntry { get; private set; }
+        internal L2dRuleEngine Engine { get; private set; }
+        internal bool IsLegacy { get { return Snapshot.Source == "legacy"; } }
+
+        internal int ParameterIndex(string id)
+        {
+            int index;
+            return !string.IsNullOrEmpty(id) && parameterIds.TryGetValue(id, out index) ? index : -1;
+        }
+
+        internal float Initial(int index) { return initial[index]; }
         public int LinkedFiles { get; private set; }
         private readonly List<string> companions = new List<string>();
 
@@ -318,6 +330,8 @@ namespace AzurLaneL2D
                         LinkedFiles++;
                     }
                     if (!found.Add(path) && Clips.Exists(c=>string.Equals(c.Label,label,StringComparison.OrdinalIgnoreCase))) continue;
+                    float? fade = Motion.Fade(file, "FadeInTime");
+                    if (fade.HasValue) registrations[label] = fade.Value;
                     Clips.Add(new Clip { Label = label, Path = path });
                 }
             }
@@ -384,6 +398,7 @@ namespace AzurLaneL2D
                 parts = Data("PartOpacities");
                 initial = ReadIds("Parameter", parameters, parameterIds);
                 initialParts = ReadIds("Part", parts, partIds);
+                InitMotion();
                 var textures = refs.TryGetValue("Textures",out raw) ? raw as IList : null;
                 if (textures==null || textures.Count==0)
                 {
@@ -415,6 +430,13 @@ namespace AzurLaneL2D
                     Textures[i] = new Texture(path);
                 }
                 ReadClips(refs);
+                var effect = Clips.Find(c => string.Equals(c.Label, "effect", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(Path.GetFileName(c.Path), "effect.motion3.json", StringComparison.OrdinalIgnoreCase));
+                if (effect != null)
+                {
+                    try { effectMotion = LoadMotion(effect.Path); }
+                    catch (Exception) { MissingMotions.Add(effect.Label); }
+                }
                 ReadExpressions(refs);
                 ReadMeshes();
                 ReadSceneControls();
@@ -423,6 +445,17 @@ namespace AzurLaneL2D
                 if (displayInfo!=null) ReadNamedSwitches(displayInfo);
                 string physics=Companion(refs,"Physics",".physics3.json");
                 if (physics!=null) ReadSwitchOutputs(Resolve(physics));
+                Snapshot = LiveCatalog.ResolveForSkin(this);
+                RuleEntry = IsLegacy ? LiveCatalog.Get(Key) : Snapshot.Copy();
+                if (RuleEntry != null && RuleEntry.Rules != null)
+                    foreach (var rule in RuleEntry.Rules)
+                        if (rule != null && (rule.Revert == -1 || rule.Keep || rule.Toggle.HasValue))
+                        {
+                            int main = ParameterIndex(rule.Parameter), horizontal = ParameterIndex(rule.Horizontal);
+                            if (main >= 0) persistentChannels.Add(main);
+                            if (horizontal >= 0) persistentChannels.Add(horizontal);
+                        }
+                Engine = new L2dRuleEngine(this, Snapshot);
             }
             catch { Dispose(); throw; }
         }
@@ -868,12 +901,14 @@ namespace AzurLaneL2D
                 int index;
                 var listener = rule.Listener;
                 if (listenerValues.ContainsKey(rule) || listener == null ||
-                    !parameterIds.TryGetValue(rule.Parameter, out index) ||
-                    float.IsNaN(listener.Start) || float.IsInfinity(listener.Start)) continue;
+                    !parameterIds.TryGetValue(rule.Parameter, out index)) continue;
+                float start = listener.Start ?? rule.StartValue ?? initial[index];
+                float smooth = listener.Smooth ?? rule.Smooth ?? 0;
+                if (float.IsNaN(start) || float.IsInfinity(start)) continue;
                 listenerValues[rule] = new SequenceValue { Index = index,
-                    Mode = listener.Mode == 2 || listener.Mode == 3 ? listener.Mode : 1,
-                    Value = listener.Start, Target = listener.Start,
-                    Smooth = float.IsNaN(listener.Smooth) || float.IsInfinity(listener.Smooth) ? 0 : Math.Max(0, listener.Smooth / 1000) };
+                    Mode = listener.Mode == 2 || listener.Mode == 3 ? listener.Mode.Value : 1,
+                    Value = start, Target = start,
+                    Smooth = float.IsNaN(smooth) || float.IsInfinity(smooth) ? 0 : Math.Max(0, smooth / 1000) };
             }
         }
 
@@ -911,8 +946,8 @@ namespace AzurLaneL2D
                     else continue;
                     if (float.IsNaN(target) || float.IsInfinity(target)) continue;
                     if (listener.DragDirect == 1 && target < 0 || listener.DragDirect == 2 && target > 0) target = 0;
-                    if (listener.RangeAbs) target = Math.Abs(target);
-                    var range = rule.Range;
+                    if (listener.RangeAbs == true) target = Math.Abs(target);
+                    var range = rule.Bounds ?? rule.Range;
                     if (range == null || range.Length != 2 || float.IsNaN(range[0]) || float.IsNaN(range[1]) ||
                         float.IsInfinity(range[0]) || float.IsInfinity(range[1]) || range[0] > range[1]) continue;
                     target = Math.Max(range[0], Math.Min(range[1], target));
@@ -920,6 +955,7 @@ namespace AzurLaneL2D
                     pair.Value.Target = target;
                     pair.Value.Velocity = 0;
                     if (pair.Value.Smooth <= 0) pair.Value.Value = target;
+                    Engine.ApplyRange(listener, target);
                 }
             }
         }
@@ -933,10 +969,7 @@ namespace AzurLaneL2D
                 // Explicit switches, sequence channels and the active parameter
                 // preview are composed later and retain control of their values.
                 if (sequenceParameters.Contains(value.Index) || switches.ContainsKey(value.Index) || activeParameter == value.Index) continue;
-                float* parameter = (float*)parameters + value.Index;
-                if (value.Mode == 2) *parameter += value.Value;
-                else if (value.Mode == 3) *parameter *= value.Value;
-                else *parameter = value.Value;
+                Engine.Write(value.Index, value.Mode, value.Value, 1);
             }
         }
 
@@ -965,14 +998,14 @@ namespace AzurLaneL2D
                     if (range != null && range.Length >= 2 && !float.IsNaN(range[0]) && !float.IsNaN(range[1]))
                         target = Math.Max(Math.Min(range[0], range[1]), Math.Min(Math.Max(range[0], range[1]), target));
                     // Game modes: 1 override, 2 additive, 3 multiplicative; zero defaults to override.
-                    int mode = relation.Mode == 2 || relation.Mode == 3 ? relation.Mode : 1;
+                    int mode = relation.Mode == 2 || relation.Mode == 3 ? relation.Mode.Value : 1;
                     var value = previous.Find(v => v.Index == index && v.Mode == mode);
                     if (value != null) previous.Remove(value);
                     else value = new SequenceValue { Index = index, Mode = mode,
                         Value = mode == 2 ? 0 : mode == 3 ? 1 : initial[index] };
                     value.Target = target;
-                    value.Smooth = float.IsNaN(relation.Smooth) || float.IsInfinity(relation.Smooth) ? 0 :
-                        Math.Max(0, relation.Smooth / 1000);
+                    float smooth = relation.Smooth ?? rule.Smooth ?? 0;
+                    value.Smooth = float.IsNaN(smooth) || float.IsInfinity(smooth) ? 0 : Math.Max(0, smooth / 1000);
                     if (immediate || value.Smooth <= 0) { value.Value = target; value.Velocity = 0; }
                     stage.Values.Add(value);
                 }
@@ -993,10 +1026,7 @@ namespace AzurLaneL2D
             foreach (var stage in sequenceStages)
                 foreach (var value in stage.Values)
                 {
-                    float* parameter = (float*)parameters + value.Index;
-                    if (value.Mode == 2) *parameter += value.Value;
-                    else if (value.Mode == 3) *parameter *= value.Value;
-                    else *parameter = value.Value;
+                    Engine.Write(value.Index, value.Mode, value.Value, long.MaxValue);
                 }
         }
 
@@ -1048,6 +1078,7 @@ namespace AzurLaneL2D
             {
                 float start = rule.KeepPosition ? ((float*)parameters)[index] : initial[index];
                 value = new ControlValue { Rule = rule, Value = start, To = start };
+                if (rule.Steps != null) value.Step = DragTrackState.Nearest(rule.Steps, start, 1);
                 if (rule.KeepPosition && rule.Steps != null) value.SnapIndex();
                 switches.Add(index, value);
             }
@@ -1147,6 +1178,18 @@ namespace AzurLaneL2D
             value.Move(steps[value.Step]);
         }
 
+        internal void CancelParameterDrag()
+        {
+            foreach (var value in switches.Values)
+            {
+                if (!value.DragStart.HasValue) continue;
+                value.DragStart = null;
+                if (value.Rule.Steps == null || value.Rule.Steps.Length == 0) continue;
+                value.SnapIndex();
+                value.Move(value.Rule.Steps[value.Step]);
+            }
+        }
+
         public bool ControlsMoving
         {
             get
@@ -1175,6 +1218,7 @@ namespace AzurLaneL2D
                     foreach (var value in stage.Values) value.Advance(seconds);
                 foreach (var value in listenerValues.Values) value.Advance(seconds);
             }
+            if (Engine != null) Engine.Step(seconds);
             physicsTime += seconds;
         }
 
@@ -1193,7 +1237,7 @@ namespace AzurLaneL2D
                 foreach (var listener in listenerValues)
                     if (listener.Key.Listener.ResetOnIdleChange)
                     {
-                        listener.Value.Value = listener.Value.Target = listener.Key.Listener.Start;
+                        listener.Value.Value = listener.Value.Target = listener.Key.Listener.Start ?? initial[listener.Value.Index];
                         listener.Value.Velocity = 0;
                         listener.Value.ReceivedEvent = false;
                     }
@@ -1443,6 +1487,7 @@ namespace AzurLaneL2D
 
         public override float SelectClip(Clip clip)
         {
+            PrepareMotionBase(clip);
             SelectedLabel = clip == null ? null : clip.Label;
             motion = null;
             expression.Clear();
@@ -1502,24 +1547,79 @@ namespace AzurLaneL2D
             return ((float*)Data(key))[activeParameter];
         }
 
-        // Keep the displayed pose, including an interrupted blend, until the next clip takes over.
-        private float[] previousParameters, previousParts;
-        private float previousOpacity, blendSeconds, blendStart;
+        private float[] motionValues, motionParts, previousParameters, previousParts, parameterFade, partFade;
+        private readonly HashSet<int> persistentChannels = new HashSet<int>();
+        private float[] baseValues, baseParts;
+        private float sampleTime;
+        private float motionOpacity = 1, previousOpacity, blendSeconds, blendStart, defaultFade;
+        private readonly Dictionary<string,float> registrations = new Dictionary<string,float>(StringComparer.OrdinalIgnoreCase);
+        private int[] repeats;
+        private float[] minimums, maximums;
+        private Motion effectMotion;
+        private double effectClock;
         public bool IsBlending { get { return blendSeconds > 0; } }
+
+        private void InitMotion()
+        {
+            baseValues = (float[])initial.Clone();
+            baseParts = (float[])initialParts.Clone();
+            motionValues = (float[])initial.Clone();
+            motionParts = (float[])initialParts.Clone();
+            previousParameters = new float[initial.Length];
+            previousParts = new float[initialParts.Length];
+            parameterFade = new float[initial.Length];
+            partFade = new float[initialParts.Length];
+            if (GetProcAddress(dll, "csmGetParameterRepeats") == IntPtr.Zero) return;
+            IntPtr source = Bind<Access>("GetParameterRepeats")(model);
+            if (source == IntPtr.Zero) return;
+            repeats = new int[initial.Length];
+            minimums = new float[initial.Length];
+            maximums = new float[initial.Length];
+            Marshal.Copy(source, repeats, 0, repeats.Length);
+            Marshal.Copy(Data("ParameterMinimumValues"), minimums, 0, minimums.Length);
+            Marshal.Copy(Data("ParameterMaximumValues"), maximums, 0, maximums.Length);
+        }
+
+        internal void AdvanceEffect(float seconds)
+        {
+            if (effectMotion != null && seconds > 0 && !float.IsInfinity(seconds))
+                effectClock = (effectClock + seconds) % effectMotion.Duration;
+        }
+
+        internal void CrossFade(float startAt)
+        {
+            float seconds;
+            if (!registrations.TryGetValue(SelectedLabel ?? "", out seconds))
+                seconds = motion == null ? .16f : motion.FadeInTime ?? .16f;
+            ConfigureBlend(seconds, startAt, true);
+        }
 
         public void BeginBlend(float seconds, float startAt = 0)
         {
+            ConfigureBlend(seconds, startAt, false);
+        }
+
+        private void ConfigureBlend(float seconds, float startAt, bool curves)
+        {
             blendStart = startAt;
-            blendSeconds = seconds;
-            if (seconds <= 0) return;
-            if (previousParameters == null)
-            {
-                previousParameters = new float[initial.Length];
-                previousParts = new float[initialParts.Length];
-            }
-            if (initial.Length > 0) Marshal.Copy(parameters, previousParameters, 0, initial.Length);
-            if (initialParts.Length > 0) Marshal.Copy(parts, previousParts, 0, initialParts.Length);
-            previousOpacity = Opacity;
+            defaultFade = blendSeconds = seconds;
+            Array.Copy(motionValues, previousParameters, initial.Length);
+            Array.Copy(motionParts, previousParts, initialParts.Length);
+            previousOpacity = motionOpacity;
+            for (int i = 0; i < parameterFade.Length; i++) parameterFade[i] = seconds;
+            for (int i = 0; i < partFade.Length; i++) partFade[i] = seconds;
+            if (curves && motion != null)
+                foreach (var curve in motion.Curves)
+                {
+                    if (!curve.FadeInTime.HasValue) continue;
+                    float fade = curve.FadeInTime.Value;
+                    int index;
+                    if (curve.Target == "Parameter" && parameterIds.TryGetValue(curve.Id, out index)) parameterFade[index] = fade;
+                    else if (curve.Target == "PartOpacity" && partIds.TryGetValue(curve.Id, out index)) partFade[index] = fade;
+                    else if (curve.Target == "Model" && curve.Id == "Opacity") defaultFade = fade;
+                    else continue;
+                    blendSeconds = Math.Max(blendSeconds, fade);
+                }
         }
 
         private static float Ease(float fraction)
@@ -1528,23 +1628,96 @@ namespace AzurLaneL2D
             return t * t * (3 - 2 * t);
         }
 
-        private unsafe void BlendPose(float time)
+        internal static float Interpolate(float from, float to, float weight, float low, float high)
         {
-            if (blendSeconds <= 0) return;
+            if (weight >= 1) return to;
+            float width = high - low, delta = to - from;
+            if (!(width > 0) || float.IsInfinity(width) || from < low || from > high || to < low || to > high)
+                return from + delta * weight;
+            if (delta > width / 2) delta -= width;
+            else if (delta < -width / 2) delta += width;
+            float value = from + delta * weight;
+            return value < low ? value + width : value > high ? value - width : value;
+        }
+
+        private void BlendMotionOnly(float time)
+        {
+            if (!IsBlending) return;
             time -= blendStart;
-            if (time >= blendSeconds)
+            if (time >= blendSeconds) { blendSeconds = 0; return; }
+            for (int i = 0; i < initial.Length; i++)
             {
-                blendSeconds = 0;
-                return;
+                float w = parameterFade[i] <= 0 ? 1 : Ease(time / parameterFade[i]);
+                bool circular = repeats != null && repeats[i] == 1;
+                motionValues[i] = Interpolate(previousParameters[i], motionValues[i], w,
+                    circular ? minimums[i] : 0, circular ? maximums[i] : 0);
             }
-            float weight = Ease(time / blendSeconds);
-            float* values = (float*)parameters;
-            for (int i = 0; i < previousParameters.Length; i++)
-                values[i] = previousParameters[i] + (values[i] - previousParameters[i]) * weight;
-            float* alpha = (float*)parts;
-            for (int i = 0; i < previousParts.Length; i++)
-                alpha[i] = previousParts[i] + (alpha[i] - previousParts[i]) * weight;
-            Opacity = previousOpacity + (Opacity - previousOpacity) * weight;
+            for (int i = 0; i < initialParts.Length; i++)
+                if (partFade[i] > 0)
+                    motionParts[i] = previousParts[i] + (motionParts[i] - previousParts[i]) * Ease(time / partFade[i]);
+            if (defaultFade > 0) motionOpacity = previousOpacity + (motionOpacity - previousOpacity) * Ease(time / defaultFade);
+        }
+
+        // Freeze only authored channels at a clip boundary. Re-sample the outgoing
+        // curves so an interrupted fade, effect or user override cannot become a
+        // permanent pose. Leave motionValues/Parts intact for the next crossfade.
+        private void PrepareMotionBase(Clip next)
+        {
+            if (next == null || IsIdle(next.Label))
+            {
+                Array.Copy(initial, baseValues, initial.Length);
+                Array.Copy(initialParts, baseParts, initialParts.Length);
+            }
+            else if (motion != null)
+            {
+                bool idle = IsIdle(SelectedLabel);
+                foreach (var curve in motion.Curves)
+                {
+                    int index;
+                    if (curve.Target == "Parameter" && parameterIds.TryGetValue(curve.Id, out index) &&
+                        (idle || persistentChannels.Contains(index)))
+                        baseValues[index] = curve.Sample(sampleTime);
+                    else if (idle && curve.Target == "PartOpacity" && partIds.TryGetValue(curve.Id, out index))
+                        baseParts[index] = curve.Sample(sampleTime);
+                }
+            }
+            sampleTime = 0;
+        }
+
+        private void SampleMotion(float time)
+        {
+            sampleTime = time;
+            Array.Copy(baseValues, motionValues, initial.Length);
+            Array.Copy(baseParts, motionParts, initialParts.Length);
+            motionOpacity = 1;
+            if (motion == null) return;
+            foreach (var curve in motion.Curves)
+            {
+                int index;
+                if (curve.Target == "Parameter" && parameterIds.TryGetValue(curve.Id, out index))
+                    motionValues[index] = curve.Sample(time);
+                else if (curve.Target == "PartOpacity" && partIds.TryGetValue(curve.Id, out index))
+                    motionParts[index] = curve.Sample(time);
+                else if (curve.Target == "Model" && curve.Id == "Opacity") motionOpacity = curve.Sample(time);
+            }
+        }
+
+        internal void SampleAtEnd()
+        {
+            if (motion != null && activeParameter < 0) SampleMotion(motion.Duration);
+        }
+
+        private unsafe void ApplyEffect()
+        {
+            if (effectMotion == null || effectMotion == motion) return;
+            foreach (var curve in effectMotion.Curves)
+            {
+                int index;
+                if (curve.Target == "Parameter" && parameterIds.TryGetValue(curve.Id, out index))
+                    ((float*)parameters)[index] = curve.Sample((float)effectClock);
+                else if (curve.Target == "PartOpacity" && partIds.TryGetValue(curve.Id, out index))
+                    ((float*)parts)[index] = curve.Sample((float)effectClock);
+            }
         }
 
         public float LipLevel = -1;
@@ -1599,23 +1772,12 @@ namespace AzurLaneL2D
         public override unsafe void Apply(float time)
         {
             appliedTime = time;
-            if (initial.Length > 0) Marshal.Copy(initial, 0, parameters, initial.Length);
-            if (initialParts.Length > 0) Marshal.Copy(initialParts, 0, parts, initialParts.Length);
-            Opacity = 1;
-            if (motion != null)
-            {
-                foreach (var curve in motion.Curves)
-                {
-                    int index;
-                    float value = curve.Sample(time);
-                    if (curve.Target == "Parameter" && parameterIds.TryGetValue(curve.Id, out index))
-                        ((float*)parameters)[index] = value;
-                    else if (curve.Target == "PartOpacity" && partIds.TryGetValue(curve.Id, out index))
-                        ((float*)parts)[index] = value;
-                    else if (curve.Target == "Model" && curve.Id == "Opacity")
-                        Opacity = value;
-                }
-            }
+            SampleMotion(time);
+            BlendMotionOnly(time);
+            Marshal.Copy(motionValues, 0, parameters, initial.Length);
+            Marshal.Copy(motionParts, 0, parts, initialParts.Length);
+            Opacity = motionOpacity;
+            ApplyEffect();
             if (sceneAngle >= 0)
             {
                 ((float*)parameters)[sceneAngle] = idleAngle;
@@ -1640,8 +1802,7 @@ namespace AzurLaneL2D
             {
                 if (sequenceParameters.Contains(item.Key)) continue;
                 var value = item.Value;
-                if (!value.Rule.KeepPosition && value.Step == 0 && value.Value == value.To && value.From != value.To) continue;
-                ((float*)parameters)[item.Key] = value.Value;
+                Engine.Write(item.Key, 1, value.Value, long.MaxValue - 1);
                 List<int> outputs;
                 if (!switchOutputs.TryGetValue(item.Key, out outputs) || value.Rule.Target == 0) continue;
                 float progress = value.Value / value.Rule.Target;
@@ -1653,18 +1814,18 @@ namespace AzurLaneL2D
                 }
             }
             ApplySequenceStages();
+            Engine.Compose((float*)parameters);
             if (Board != null) Board.Apply(this);
-            if(Gaze.HasValue && IsIdle(SelectedLabel) && !IsBlending)
+            if(Gaze.HasValue && IsIdle(SelectedLabel))
             {
                 AimEye("ParamEyeBallX",Gaze.Value.X);
                 AimEye("ParamEyeBallY",Gaze.Value.Y);
             }
             int mouth;
-            if (LipLevel >= 0 && (motion == null || !motion.HasMouth) && parameterIds.TryGetValue("ParamMouthOpenY", out mouth))
+            if (LipLevel >= 0 && parameterIds.TryGetValue("ParamMouthOpenY", out mouth))
                 ((float*)parameters)[mouth] = LipLevel;
             foreach (var strand in touchStrands) strand.Apply((float*)parameters, switches, activeParameter, physicsTime);
             physicsTime = 0;
-            BlendPose(time);
             int ring;
             if (parameterIds.TryGetValue("Paramring", out ring) || parameterIds.TryGetValue("ParamRing", out ring))
                 ((float*)parameters)[ring] = OathRing ? 1f : 0f;
@@ -1685,6 +1846,7 @@ namespace AzurLaneL2D
                     mesh.Green = color[1];
                     mesh.Blue = color[2];
                 }
+                mesh.HitMeasured = false;
                 if (mesh.Points.Length > 0) Marshal.Copy(mesh.Positions, mesh.Points, 0, mesh.Points.Length);
             }
             resetFlags(model);
@@ -1706,11 +1868,22 @@ namespace AzurLaneL2D
         public readonly float Duration;
         public readonly bool HasMouth;
         public readonly int SpeechStartMs;
+        public readonly float? FadeInTime, FadeOutTime;
+        public readonly bool HasFinishEvent;
+        internal static float? Fade(Dictionary<string,object> item, string key)
+        {
+            object value;
+            if (!item.TryGetValue(key, out value) || value == null) return null;
+            float seconds = Convert.ToSingle(value);
+            return seconds >= 0 && !float.IsInfinity(seconds) ? (float?)seconds : null;
+        }
 
         public Motion(string path)
         {
             var data = CubismModel.Json(path);
             var meta = (Dictionary<string, object>)data["Meta"];
+            FadeInTime = Fade(meta, "FadeInTime");
+            FadeOutTime = Fade(meta, "FadeOutTime");
             Duration = Convert.ToSingle(meta["Duration"]);
             if (!(Duration > 0) || float.IsInfinity(Duration)) throw new InvalidDataException("动作时长无效。");
             object events;
@@ -1718,6 +1891,8 @@ namespace AzurLaneL2D
             {
                 // Some exports preserve only time markers: optional setup, speech start, end.
                 var list = (IList)events;
+                foreach (var ev in list.OfType<Dictionary<string,object>>())
+                    if (ev.ContainsKey("Value") && Convert.ToString(ev["Value"]).Contains("OnFinishAnim")) HasFinishEvent = true;
                 if (list.Count >= 2)
                 {
                     var start = list[list.Count - 2] as Dictionary<string, object>;
@@ -1735,13 +1910,14 @@ namespace AzurLaneL2D
                 float[] points = new float[values.Count];
                 for (int i = 0; i < points.Length; i++) points[i] = Convert.ToSingle(values[i]);
                 if ((string)entry["Id"] == "ParamMouthOpenY") HasMouth = true;
-                Curves.Add(new Curve((string)entry["Target"], (string)entry["Id"], points));
+                Curves.Add(new Curve((string)entry["Target"], (string)entry["Id"], points) { FadeInTime = Fade(entry, "FadeInTime") });
             }
         }
 
         internal sealed class Curve
         {
             public readonly string Target, Id;
+            public float? FadeInTime;
             private readonly float[] points;
             private readonly int[] starts;
 

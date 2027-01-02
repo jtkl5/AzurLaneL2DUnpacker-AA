@@ -45,6 +45,7 @@ namespace AzurLaneL2D
         public bool Star;
         public string Key;
         public string Display;
+        internal string SearchAliases;
         public string Type;
         public List<BundleFile> Files;
         public long Size { get { return Model != null ? Model.TotalBytes : Files.Sum(f => f.Bytes); } }
@@ -54,6 +55,7 @@ namespace AzurLaneL2D
             return new SkinChoice
             {
                 Key = SkinPairs.Name(live.Key, spine.Key),
+                SearchAliases = live.SearchAliases + " " + spine.SearchAliases,
                 Display = SkinPairs.Title(live.Key) ?? (string.IsNullOrEmpty(live.Display) ? spine.Display : live.Display),
                 Type = SkinPairs.Label,
                 Files = live.Files.Union(spine.Files).ToList()
@@ -117,7 +119,7 @@ namespace AzurLaneL2D
             if (kind == SkinPairs.Label ? !IsDual :
                 !Type.StartsWith(kind, StringComparison.Ordinal) &&
                 !(Type == SkinPairs.Label && (kind == "Live2D" || kind == "Spine"))) return false;
-            string text = Key + " " + Display + " " + OtherForm;
+            string text = Key + " " + Display + " " + OtherForm + " " + SearchAliases;
             if (IsDual) text += " " + (Key + " " + OtherForm).Replace("_", "");
             return AppUtil.MatchesSkin(query, Type, text, IsDual);
         }
@@ -342,13 +344,14 @@ namespace AzurLaneL2D
                 if (AppUtil.HiddenSkin(key)) continue;
                 if (key != main.Stem && index.ContainsKey(main.Category + "/" + key)) continue;
                 bool approx;
-                string display = names.Lookup(key, out approx);
+                string rawName = names.LookupRaw(key, out approx);
+                string display = NameMapping.CleanDisplayName(rawName);
                 var files = Dependencies(main);
                 if (files == null) continue;
                 string type = main.Category == "painting" ? "静态立绘" :
                     main.Category == "spinepainting" ? "Spine" : "Live2D";
                 if (files.Any(f => f.Category == "paintingface")) type += " + 表情";
-                results.Add(new SkinChoice { Key = key, Display = display == null ? "" : display + (approx ? "（近似）" : ""),
+                results.Add(new SkinChoice { Key = key, SearchAliases = rawName, Display = display == null ? "" : display + (approx ? "（近似）" : ""),
                                              Type = type, Files = files });
             }
             CheckLooseSpine(results, token);
@@ -358,6 +361,7 @@ namespace AzurLaneL2D
             pairs.MergeSpine(results,results.Where(c=>c.Type=="Spine"),c=>c.Key,
                 (c,title)=>c.Display=title, (first,second)=>new SkinChoice {
                     Key=first.Key, OtherForm=second.Key, Display=first.Display, Type=first.Type,
+                    SearchAliases=first.SearchAliases+" "+second.SearchAliases,
                     Files=first.Files.Union(second.Files).ToList()
                 });
             return SkinChoice.Preferred(results);

@@ -1,5 +1,7 @@
 """Compile the CN Live2D configuration. No user or model data is sent."""
 import json
+import hashlib
+from collections import Counter
 import math
 import os
 from pathlib import Path
@@ -265,23 +267,28 @@ def current_revision():
     return revision
 
 
-def load_tables(local=None):
+def load_tables(local=None, inputs=None):
+    inputs = {} if inputs is None else inputs
+
+    def parse(name, source, lua=True):
+        data = read_bytes(source)
+        inputs[name] = hashlib.sha256(data).hexdigest()
+        text = data.decode("utf-8-sig")
+        return parse_lua_records(text, name) if lua else json.loads(text)
+
     if local:
-        # A local pair must use one format, never a mixture of snapshots.
         for root in (local / "CN", local, local.parent):
-            paths = [root / LUA_PATHS[name] for name in LUA_PATHS]
-            if all(path.is_file() for path in paths):
-                return [parse_lua_records(read_bytes(path.open("rb")).decode("utf-8-sig"), name)
-                        for name, path in zip(LUA_PATHS, paths)], "Lua local"
-        return [read_table(name, local) for name in LUA_PATHS], "JSON local"
+            if all((root / path).is_file() for path in LUA_PATHS.values()):
+                return [parse(n, (root / f).open("rb")) for n, f in LUA_PATHS.items()], "Lua local"
+        return [parse(n, (local / (n + ".json")).open("rb"), False) for n in LUA_PATHS], "JSON local"
     try:
         revision = current_revision()
-        tables = [parse_lua_records(read_bytes(request(LUA_BASE.format(revision) + path)).decode("utf-8-sig"), name)
-                  for name, path in LUA_PATHS.items()]
-        return tables, "Lua " + revision
-    except (OSError, ValueError, KeyError, TypeError) as error:
-        print("Lua source unavailable; using JSON fallback (%s)." % type(error).__name__, file=sys.stderr)
-        return [read_table(name, None) for name in LUA_PATHS], "JSON fallback"
+        return [parse(n, request(LUA_BASE.format(revision) + f))
+                for n, f in LUA_PATHS.items()], "AzurLaneTools/AzurLaneLuaScripts@" + revision
+    except (OSError, ValueError, KeyError, TypeError):
+        inputs.clear()
+        return [parse(n, request(BASE + n + ".json"), False)
+                for n in LUA_PATHS], "AzurLaneTools/AzurLaneData@main"
 
 
 def number(v):
@@ -313,22 +320,16 @@ def action_limits(rows):
 def listener_rule(row):
     listener = mapping(row.get("listener_data"))
     trigger = mapping(row.get("action_trigger"))
-    if listener.get("type") not in (1, 2) or listener.get("apply") or trigger.get("change_focus") is False:
-        return None
-    changes = listener.get("change")
-    if not isinstance(changes, list) or not changes:
+    if not listener:
         return None
     result = []
-    for change in changes:
-        if (not isinstance(change, list) or not 3 <= len(change) <= 4 or type(change[0]) is not int or
-                change[0] not in (1, 2) or not isinstance(change[1], list) or not change[1] or
-                not all(isinstance(name, str) and name for name in change[1]) or not number(change[2])):
-            return None
-        index = change[3] if len(change) == 4 else 0
-        if type(index) is not int or index < 0 or index > 1:
-            return None
-        result.append(dict(Operation=change[0], Names=change[1], Value=change[2], Index=index))
+    for op, names, value, *index in listener["change"]:
+        if listener["type"] == 3:
+            names = [idle_name(i) for i in names]
+        result.append(dict(Operation=op, Names=names, Value=value, Index=index[0] if index else 0))
+    apply = listener.get("apply", [None, []])
     return dict(Type=listener["type"], Changes=result,
+                ApplyIdle=[dict(Min=a, Max=b, Idle=idle_name(i)) for a, b, i in apply[1]],
                 Start=row.get("start_value") if number(row.get("start_value")) else 0,
                 Mode=row.get("mode") if type(row.get("mode")) is int else 0,
                 Smooth=row.get("smooth") if number(row.get("smooth")) and row["smooth"] >= 0 else 0,
@@ -490,12 +491,15 @@ def timed_rules(rows):
     return stages
 
 
-def create(templates, controls):
+def idle_name(index):
+    return "idle" + str(index or "")
+
+
+def collect(templates, controls):
     grouped = {}
     for row in controls.values():
-        if isinstance(row, dict) and row.get("ship_skin_id"):
-            grouped.setdefault(row["ship_skin_id"], []).append(row)
-    result = {}
+        grouped.setdefault(row["ship_skin_id"], []).append(row["id"])
+    collected = {}
     for skin in templates.values():
         if not isinstance(skin, dict):
             continue
@@ -503,18 +507,75 @@ def create(templates, controls):
         if not re.fullmatch(r"[a-z0-9_-]{1,120}", key):
             continue
         ids = skin.get("ship_l2d_id") or []
-        rows = [mapping(controls.get(str(i))) for i in ids] if isinstance(ids, list) else []
-        rows = [r for r in rows if r] or grouped.get(skin.get("id"), [])
-        if not (skin.get("l2d_animations") or rows):
-            continue
-        if key in result and (not rows or result[key]["Rules"]):
-            continue
+        keys = list(ids) if isinstance(ids, list) else []
+        keys.extend(grouped.get(skin["id"], []))
+        rows = {str(i): controls[str(i)] for i in keys if str(i) in controls}
+        if skin.get("l2d_animations") or rows:
+            if key in collected:
+                old, prior = collected[key]
+                if prior:
+                    skin = old
+                rows = {**prior, **rows}
+            collected[key] = skin, rows
+    return collected
+
+
+def normalize(row, order):
+    trigger = mapping(row.get("action_trigger"))
+    active = mapping(row.get("action_trigger_active"))
+    parts = mapping(row.get("parts_data"))
+    out = dict(RuleId=row["id"], SourceOrder=order, Id=row.get("draw_able_name") or "",
+               Type=trigger.get("type", 0), Raw=row)
+    for obj, keys in [(row, "offset_x offset_y revert smooth revert_smooth start_value drag_direct mode"),
+                      (active, "enable ignore"), (trigger, "target click_cd")]:
+        for key in keys.split():
+            if key in obj:
+                out["".join(word.title() for word in key.split("_"))] = obj[key]
+    for obj, key, dest in [(row, "range_abs", "RangeAbs"), (row, "revert_action_index", "RevertActionIndex"),
+                           (active, "repeat_flag", "RepeatFlag"), (trigger, "down", "Down"),
+                           (trigger, "reset", "HoldReset")]:
+        if key in obj:
+            out[dest] = bool(obj[key])
+    if parts:
+        out.update(Parts=parts["parts"], PartsType=parts.get("type", 1))
+    if row.get("parameter", "").lower().startswith("empty"):
+        out["Placeholder"] = True
+    if row.get("range"):
+        out["Bounds"] = row["range"]
+    reset = row.get("revert_idle_index")
+    if reset:
+        out["RevertIdle"] = ["1"] if str(reset) == "1" else [idle_name(i) for i in reset]
+    if out["Type"] != 2 and "num" in trigger:
+        num = trigger["num"]
+        out["HoldNum"] = num if isinstance(num, list) else [num]
+    if out["Type"] != 2 and "time" in trigger:
+        out["HoldTime"] = trigger["time"]
+    if trigger.get("parameter"):
+        out["Input"] = trigger["parameter"]
+    for key, dest in [("idle_enable", "IdleEnable"), ("idle_ignore", "IdleIgnore")]:
+        if key in active:
+            out[dest] = [dict(Idle=idle_name(i), Actions=a) for i, a in active[key]]
+    if "action_list" in active:
+        out["ActiveList"] = [dict(Action=x["action"], Time=x["time"]) for x in active["action_list"]]
+    if "const_fit" in trigger:
+        out["ConstFit"] = [dict(Idle=idle_name(x["idle"]), Target=x["target"]) for x in trigger["const_fit"]]
+        out["RemoveCom"] = trigger.get("remove_com_list", [])
+    links = mapping(row.get("relation_parameter")).get("list", [])
+    if links:
+        out["Relation104"] = [dict(Parameter=x["name"], Idle=idle_name(x["idle"]), Mode=x.get("mode"),
+                                   Target=x["target"], Time=x["time"]) for x in links if x["type"] == 104]
+    return out
+
+
+def create(templates, controls, tips=None):
+    result = {}
+    order = {k: i for i, k in enumerate(controls)}
+    for key, (skin, records) in collect(templates, controls).items():
+        rows = list(records.values())
         rules = []
-        for row in rows:
-            drawable = row.get("draw_able_name") or ""
+        for rid, row in records.items():
+            rule = normalize(row, order[rid])
             listener = listener_rule(row)
-            if not re.fullmatch(r"[A-Za-z0-9_-]{1,96}", drawable) and not (not drawable and listener):
-                continue
             trigger = mapping(row.get("action_trigger"))
             active = mapping(row.get("action_trigger_active"))
             actions = trigger.get("action") or []
@@ -524,7 +585,7 @@ def create(templates, controls):
             idle = active.get("idle")
             indices = idle if isinstance(idle, list) else [idle]
             targets = ["idle" + (str(i) if i else "") for i in indices if type(i) is int and 0 <= i < 1000]
-            rule = dict(Id=drawable, Actions=actions, Next=targets, Focus=bool(active.get("idle_focus")))
+            rule.update(Actions=actions, Next=targets, Focus=bool(active.get("idle_focus")))
             rule["Type"] = trigger.get("type") if type(trigger.get("type")) is int else 0
             if (rule["Type"] == 13 and isinstance(trigger.get("parameter"), str) and
                     number(trigger.get("rate")) and trigger["rate"] > 0):
@@ -609,9 +670,12 @@ def create(templates, controls):
                     rule["Relations"] = relations
             param = row.get("parameter")
             axes = {link.get("type"):link.get("name") for link in mapping(row.get("relation_parameter")).get("list",[]) if isinstance(link,dict)}
-            if axes.get(101) and axes.get(102):
-                param = axes[102]
-                rule["Horizontal"] = axes[101]
+            if axes.get(101) or axes.get(102):
+                param = axes.get(102) or axes[101]
+                if axes.get(101) and axes.get(102):
+                    rule["Horizontal"] = axes[101]
+                elif axes.get(101):
+                    rule["SingleX"] = True
             if isinstance(param, str) and param and not param.lower().startswith("empty"):
                 rule["Parameter"] = param
                 target = trigger.get("target")
@@ -623,8 +687,22 @@ def create(templates, controls):
                     rule["Keep"] = row.get("revert")==-1
                 if number(target) and trigger.get("circle"):
                     rule["Toggle"] = target
-            if actions or "Parameter" in rule or "Sequence" in rule or "HoldActions" in rule or listener:
-                rules.append(rule)
+            if rule.get("SingleX"):
+                rule["Axis"] = 2
+            kind = rule["Type"]
+            if kind == 0 and mapping(row.get("offset_circle")):
+                rule["Circle"] = True
+            if kind == 2:
+                bounds = rule.get("Bounds") or rule.get("Range") or []
+                offsets = [abs(rule.get(k, 0)) for k in ("OffsetX", "OffsetY")]
+                valid = [v if 0 < v < 5000 and (v <= 100 or rule.get("Horizontal")) else 0 for v in offsets]
+                if rule.get("Parameter") and len(bounds) >= 2 and bounds[-1]-bounds[0] > 2 and any(valid):
+                    rule["Axis"] = 2 if valid[0] > valid[1] else 1
+                else:
+                    rule.pop("Axis", None)
+            elif kind not in (0, 1, 4):
+                rule.pop("Axis", None)
+            rules.append(rule)
         delays = {k:round(v*1000) for k,v in mapping(skin.get("l2d_voice_calibrate")).items() if number(v) and abs(v)<=10}
         item = dict(Rules=rules,SkinId=int(skin["id"]),Package=int(skin["ship_group"]),
                     Index=int(skin["group_index"]),Delays=delays,Title=skin.get("name") or "",Timed=timed_rules(rows))
@@ -634,54 +712,180 @@ def create(templates, controls):
         other = mapping(templates.get(str(mapping(skin.get("change_skin")).get("next"))))
         if other and mapping(other.get("change_skin")).get("next")==skin["id"] and other.get("ship_group")==skin["ship_group"] and not other.get("ship_l2d_id"):
             item["Alternate"] = other.get("painting")
+        if tips and str(skin["id"]) in tips:
+            item["Tips"] = tips[str(skin["id"])]
         result[key] = item
     return result
 
-def preserve_existing(result, baseline, source):
-    """A fallback cannot replace richer Lua entries; missing old entries survive."""
-    for key, old in baseline.items():
-        if not isinstance(old, dict) or not isinstance(old.get("Rules"), list):
-            raise ValueError("Invalid existing catalog entry")
-        new = result.get(key)
-        if new is None or old["Rules"] and not new["Rules"] or source.startswith("JSON") and old["Rules"]:
-            result[key] = old
-    return result
+def canonical(data):
+    return json.dumps(data, ensure_ascii=False, sort_keys=True, allow_nan=False, separators=(",", ":")).encode()
 
 
-def main():
-    arguments = argparse.ArgumentParser(description=__doc__)
-    arguments.add_argument("dest", type=Path)
-    arguments.add_argument("local", nargs="?", type=Path)
-    arguments.add_argument("--baseline", type=Path, help="Existing catalog when dest is a temporary output")
-    options = arguments.parse_args()
-    dest, local = options.dest, options.local
-    tables, source = load_tables(local)
-    result = create(*tables)
-    rule_count = sum(len(item["Rules"]) for item in result.values())
-    if len(result)<150 or rule_count<1000:
-        raise ValueError("配置数据不完整，保留旧版")
-    baseline = options.baseline or dest
-    existing = None
-    if baseline.is_file():
-        existing = json.loads(read_bytes(baseline.open("rb")).decode("utf-8-sig"))
-        if not isinstance(existing, dict):
-            raise ValueError("Invalid existing catalog")
-        result = preserve_existing(result, existing, source)
-    rule_count = sum(len(item["Rules"]) for item in result.values())
-    content = json.dumps(result,ensure_ascii=False,allow_nan=False,separators=(",",":")).encode()
-    if dest.is_file() and (dest.read_bytes()==content or (dest==baseline and existing==result)):
-        print("Lua 暂不可用，已保留本地规则" if source=="JSON fallback" else "配置已是最新")
+def save(path, data):
+    content = canonical(data)
+    if path.exists() and path.read_bytes() == content:
         return
-    dest.parent.mkdir(parents=True,exist_ok=True)
-    with tempfile.NamedTemporaryFile(dir=dest.parent,delete=False) as f:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as f:
         temp = Path(f.name)
         f.write(content)
     try:
-        os.replace(temp,dest)
+        os.replace(temp, path)
     finally:
         temp.unlink(missing_ok=True)
-    print(("JSON 补充" if source.startswith("JSON") else "Lua 更新") +
-          " · 已关联 %d 套模型配置，%d 条互动规则" % (len(result),rule_count))
+
+
+def envelope(entries, source, hashes):
+    data = dict(SchemaVersion=2, Source=source, Revision=hashes, SkinCount=len(entries),
+                RuleCount=sum(len(v["Rules"]) for v in entries.values()), Entries=entries)
+    data["Sha256"] = hashlib.sha256(canonical(data)).hexdigest()
+    return data
+
+
+def fallback(states, actions):
+    entries = {}
+    for key in sorted(states.keys() | actions.keys()):
+        state = states.get(key, {})
+        choices = actions.get(key, {})
+        zones = set(choices)
+        for field in ("Actions", "Switches", "Focus", "Drags", "Alternatives"):
+            zones.update(state.get(field, {}))
+        rules = []
+        for index, zone in enumerate(sorted(zones)):
+            names = state.get("Alternatives", {}).get(zone) or choices.get(zone, [])
+            primary = state.get("Actions", {}).get(zone)
+            if primary and primary not in names:
+                names = [primary] + names
+            switch = state.get("Switches", {}).get(zone, {})
+            axis = switch.get("DragAxis", 0)
+            rule = dict(Id=zone, RuleId=index + 1, SourceOrder=index, Type=0 if axis and not names else 2,
+                        Actions=names, Next=[state["After"][n] for n in names if n in state.get("After", {})])
+            if zone in state.get("Focus", {}):
+                rule.update(Focus=True, Next=[state["Focus"][zone]])
+            if switch:
+                rule.update(Parameter=switch["Parameter"], Axis=axis, Keep=switch.get("KeepPosition", False))
+                if axis:
+                    rule.update(Range=switch.get("Steps"), Parts=switch.get("Steps"))
+                else:
+                    rule["Toggle"] = switch.get("Target")
+            rules.append(rule)
+        entries[key] = dict(Rules=rules, Preset=state, Triggers=choices, Timed=state.get("Timed", {}))
+    return entries
+
+
+def read(path):
+    return json.loads(read_bytes(path.open("rb")).decode("utf-8-sig"))
+
+
+def optional_catalog(path):
+    # A corrupt peer must never prevent rebuilding a valid catalog.
+    if path.is_file():
+        try:
+            data = read(path)
+            rows = data.get("Entries", data)
+            if all(isinstance(v, dict) and isinstance(v.get("Rules"), list) for v in rows.values()):
+                return rows
+        except (AttributeError, OSError, TypeError, ValueError):
+            pass
+    return {}
+
+
+def audit(dest, official, backup, controls=None):
+    path = dest.parent / "catalog-audit.json"
+    try:
+        report = read(path) if path.exists() and controls is None else {}
+    except (OSError, ValueError):
+        report = {}
+    if controls is not None:
+        rules = [r for v in official.values() for r in v["Rules"]]
+        seen = Counter(str(r["RuleId"]) for r in rules)
+        report = dict(RawRows=len(controls), Linked=len(seen), Mounted=len(rules),
+                      Shared={k: n for k, n in seen.items() if n > 1},
+                      Unmapped=[r for k, r in controls.items() if k not in seen],
+                      Types=dict(Counter(r["Type"] for r in rules)),
+                      Negative=sum(r.get("offset_x", 0) < 0 or r.get("offset_y", 0) < 0 for r in controls.values()),
+                      SharedParameters={k: {p: n for p, n in Counter(r.get("Parameter") for r in v["Rules"]).items()
+                                            if p and n > 1} for k, v in official.items()},
+                      Tips=sum("Tips" in v for v in official.values()))
+        if len(seen) + len(report["Unmapped"]) != len(controls):
+            raise ValueError("rule reconciliation failed")
+    if backup:
+        report["FallbackSkins"] = len(backup)
+        report["FallbackRules"] = sum(len(v["Rules"]) for v in backup.values())
+    if official and backup:
+        def features(item):
+            for rule in item.get("Rules", []):
+                zone = rule["Id"]
+                for action in rule.get("Actions", []):
+                    yield zone + ":action:" + action
+                for name in rule.get("Next", []):
+                    yield zone + ":idle:" + name
+                if rule.get("Parameter"):
+                    yield zone + ":parameter:" + rule["Parameter"]
+                if rule.get("Type") not in (0, 2):
+                    yield zone + ":type:" + str(rule["Type"])
+                for field in ("Listener", "Relation104", "Parts", "Enable", "Ignore", "Toggle", "Down"):
+                    if rule.get(field):
+                        yield zone + ":" + field + ":" + canonical(rule[field]).decode()
+        diff = {}
+        for key in sorted(official.keys() | backup.keys()):
+            a, b = set(features(official.get(key, {}))), set(features(backup.get(key, {})))
+            category = "none" if key not in backup else "partial" if a - b else "full"
+            diff[key] = dict(Category=category, OfficialOnly=sorted(a-b), FallbackOnly=sorted(b-a))
+        report.update(Differences=diff, Coverage=dict(Counter(x["Category"] for x in diff.values())),
+                      Empty={k: diff[k]["Category"] for k, v in official.items() if not v["Rules"]})
+    save(path, report)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("dest", nargs="?", type=Path)
+    parser.add_argument("local", nargs="?", type=Path)
+    parser.add_argument("--baseline", type=Path)
+    parser.add_argument("--source")
+    parser.add_argument("--compare", type=Path)
+    parser.add_argument("--fallback", nargs=3, type=Path)
+    args = parser.parse_args()
+    if args.fallback:
+        a, b, dest = args.fallback
+        entries = fallback(read(a), read(b))
+        data = envelope(entries, "local-interaction", {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in (a, b)})
+        other = dest.with_name("live-catalog.json")
+        audit(dest, optional_catalog(args.compare or other), entries)
+    else:
+        dest = args.dest
+        if not dest:
+            parser.error("destination required")
+        hashes, tips = {}, {}
+        (templates, controls), source = load_tables(args.local, hashes)
+        if args.local:
+            for root in (args.local, args.local / "CN", args.local.parent):
+                path = root / "sharecfg/ship_l2d_tips.lua"
+                if path.is_file():
+                    raw = read_bytes(path.open("rb"))
+                    hashes[path.stem] = hashlib.sha256(raw).hexdigest()
+                    tips = parse_lua_records(raw.decode("utf-8-sig"), path.stem)
+                    break
+        entries = create(templates, controls, tips)
+        data = envelope(entries, args.source or source, hashes)
+        if len(entries) < 150 or data["RuleCount"] < 1000:
+            raise ValueError("配置数据不完整，保留旧版")
+        baseline = args.baseline or dest
+        if "AzurLaneData@" in source and baseline.exists():
+            raise ValueError("Lua unavailable, retaining existing catalog")
+        other = dest.with_name("live-catalog-fallback.json")
+        audit(dest, entries, optional_catalog(args.compare or other), controls)
+        if baseline.exists():
+            prior = optional_catalog(baseline)
+            report_path = dest.parent / "catalog-audit.json"
+            report = read(report_path)
+            report["BaselineEmpty"] = {k: ("recovered" if entries.get(k, {}).get("Rules") else "empty")
+                                       for k, v in prior.items() if not v.get("Rules")}
+            report["NoLongerLinked"] = [k for k, v in prior.items() if v.get("Rules") and not entries.get(k, {}).get("Rules")]
+            save(report_path, report)
+    save(dest, data)
+    print(data["Source"], data["SkinCount"], data["RuleCount"], data["Sha256"])
+
 
 if __name__ == "__main__":
     main()

@@ -33,7 +33,7 @@ namespace AzurLaneL2D
 
         internal static LiveRule Lookup(CubismModel live, string id)
         {
-            var catalog = LiveCatalog.Get(live.Key);
+            var catalog = live.RuleEntry;
             return catalog == null || catalog.Rules == null ? null : catalog.Rules.FirstOrDefault(r =>
                 r != null && string.Equals(r.Id, id, StringComparison.OrdinalIgnoreCase) && Supported(live, r));
         }
@@ -41,16 +41,15 @@ namespace AzurLaneL2D
         private bool Eligible(LiveRule rule)
         {
             var zone = profile.Zones.FirstOrDefault(z => string.Equals(z.Drawable, rule.Id, StringComparison.OrdinalIgnoreCase));
-            return zone != null && !zone.ManualClick && !zone.ManualDrag &&
+            return zone != null && !zone.ManualClick &&
                 (zone.AutoClick == null || zone.AutoClick == zone.Click) &&
-                (zone.AutoDrag == null || zone.AutoDrag == zone.Drag) &&
                 (profile.Removed == null || !profile.Removed.Contains(rule.Id, StringComparer.OrdinalIgnoreCase));
         }
 
         internal void Ensure(CubismModel live, InteractionProfile current, bool reset = false)
         {
             if (live == null || current == null) return;
-            var catalog = LiveCatalog.Get(live.Key);
+            var catalog = live.RuleEntry;
             bool rebuild = reset || live != model || current != profile || catalog != entry;
             model = live; profile = current; entry = catalog;
             if (rebuild) { stages.Clear(); rules.Clear(); pose = null; }

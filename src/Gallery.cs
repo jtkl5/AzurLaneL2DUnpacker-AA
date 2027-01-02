@@ -279,6 +279,56 @@ namespace AzurLaneL2D
         {
             return Regex.Match(group,@"\b"+name+@"\s*=\s*\{([^{}]*)\}").Groups[1].Value;
         }
+        // Schema 2 stores the compiled arrays on the preview-local skin snapshot.
+        private sealed class TipGroup
+        {
+            public string[] drawable { get; set; }
+            public string icon { get; set; }
+            public float[] offset { get; set; }
+            public float[] scale { get; set; }
+            public int[] idle { get; set; }
+            public string[] white_list { get; set; }
+        }
+
+        internal static Dictionary<string,Tip> CompiledTips(object data)
+        {
+            var tips = new Dictionary<string,Tip>(StringComparer.OrdinalIgnoreCase);
+            var fields = data as Dictionary<string,object>;
+            if (fields == null) return tips;
+            var serializer = new JavaScriptSerializer();
+            foreach (string key in new[] { "tips_icon", "tips_offset", "tips_scale", "idle_black_list", "anim_white_list" })
+            {
+                object rows;
+                if (!fields.TryGetValue(key, out rows) || !(rows is System.Collections.IList)) continue;
+                foreach (object row in (System.Collections.IList)rows)
+                {
+                    TipGroup group;
+                    try { group = serializer.ConvertToType<TipGroup>(row); }
+                    catch (InvalidOperationException) { continue; }
+                    if (group == null || group.drawable == null) continue;
+                    foreach (string id in group.drawable)
+                    {
+                        if (string.IsNullOrEmpty(id)) continue;
+                        Tip tip;
+                        if (!tips.TryGetValue(id, out tip)) tips[id] = tip = new Tip();
+                        if (group.icon != null) tip.Icon = group.icon;
+                        if (group.idle != null) tip.Hide.UnionWith(group.idle);
+                        if (group.white_list != null) tip.Allow.UnionWith(group.white_list);
+                        var pair = group.offset ?? group.scale;
+                        if (pair == null || pair.Length < 2) continue;
+                        if (group.offset != null && Math.Abs(pair[0]) <= 2048 && Math.Abs(pair[1]) <= 2048)
+                        { tip.X = pair[0]; tip.Y = pair[1]; }
+                        if (group.scale != null && pair[0] > 0 && pair[1] > 0)
+                        {
+                            tip.ScaleX = Math.Max(.5f, Math.Min(3, pair[0]));
+                            tip.ScaleY = Math.Max(.5f, Math.Min(3, pair[1]));
+                        }
+                    }
+                }
+            }
+            return tips;
+        }
+
         internal static Dictionary<string,Tip> ReadTips(string dir,int skin)
         {
             var tips=new Dictionary<string,Tip>(StringComparer.OrdinalIgnoreCase);

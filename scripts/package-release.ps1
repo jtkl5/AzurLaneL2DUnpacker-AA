@@ -1,5 +1,6 @@
 ﻿[CmdletBinding(DefaultParameterSetName='Source')]
 param(
+    [Parameter(ParameterSetName='Source')][switch]$SourceOnly,
     [Parameter(ParameterSetName='Source',Position=0)][string]$OutputDir,
     [Parameter(ParameterSetName='Bundle')][switch]$ReleaseBundle,
     [Parameter(ParameterSetName='Bundle')][switch]$IncludeWikiTags,

@@ -3,12 +3,14 @@
     [switch]$IncludeWikiTags,
     [string]$LocalCN,
     [ValidatePattern('^[a-fA-F0-9]{40}$')][string]$Revision = 'a815b9ff6b714d11167ebccb52ff0c3d69c365f0',
+    [string]$OutputDir,
+    [switch]$Refresh,
     [string]$Python
 )
 $ErrorActionPreference = 'Stop'
 try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}
 $root = Split-Path $PSScriptRoot -Parent
-$data = Join-Path $root 'data'
+$data = if ($OutputDir) { [IO.Path]::GetFullPath($OutputDir) } else { Join-Path $root 'data' }
 $extract = Join-Path $root 'tools\PaintingExtractor'
 if (!$Python) { $Python = "$root\tools\PaintingRuntime\python.exe" }
 $files = @('skin-catalog.json','live-catalog.json','names.json','voice-map.json','ship_skin_words.json',
@@ -28,7 +30,8 @@ function Invoke-Generator {
 }
 $ProgressPreference = 'SilentlyContinue'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-$work = Join-Path $root ('scratch\fetch-' + [Guid]::NewGuid().ToString('N'))
+$parent = if ($OutputDir) { $data } else { Join-Path $root 'scratch' }
+$work = Join-Path $parent ('fetch-' + [Guid]::NewGuid().ToString('N'))
 $stage = Join-Path $work 'generated'
 $baseline = Join-Path $work 'baseline'
 $voice = Join-Path $work 'voice'
@@ -46,12 +49,15 @@ try {
             Write-Output $url
             Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $path -TimeoutSec 120
         }
+        if ($LocalCN -and $table -eq 'sharecfg/ship_l2d_tips' -and !(Test-Path -LiteralPath $path)) { continue }
         if (!(Test-Path -LiteralPath $path -PathType Leaf)) { throw "缺少 $path" }
         if ($table -match '/ship_skin_(template|words|words_extra)$') {
             Copy-Item -LiteralPath $path -Destination $voice
         }
     }
-    Invoke-Generator "$extract\live_catalog.py" "$stage\live-catalog.json" $cn --baseline "$data\live-catalog.json"
+    $origin = if ($LocalCN) { 'Lua local' } else { "AzurLaneTools/AzurLaneLuaScripts@$Revision" }
+    $prior = if ($OutputDir -and (Test-Path -LiteralPath "$root\data\live-catalog.json")) { "$root\data\live-catalog.json" } else { "$data\live-catalog.json" }
+    Invoke-Generator "$extract\live_catalog.py" "$stage\live-catalog.json" $cn --baseline $prior --source $origin --compare "$data\live-catalog-fallback.json"
     Invoke-Generator "$extract\skin_catalog.py" $cn "$stage\skin-catalog.json"
     # voice_tables compares against two base dictionaries. A first installation
     # has no base, so promote the full generated dictionaries to base tables.
@@ -68,7 +74,7 @@ try {
             [IO.File]::WriteAllText($extra,'{}')
         }
     }
-    if (!(Test-Path -LiteralPath "$data\names.json")) {
+    if ($Refresh -or !(Test-Path -LiteralPath "$data\names.json")) {
         $names = @'
 import sys, json
 from pathlib import Path
@@ -76,13 +82,26 @@ sys.path.insert(0, sys.argv[1])
 from skin_catalog import table
 skins = table(Path(sys.argv[2]), 'ship_skin_template')
 names = {s['painting'].lower(): s['name'] for s in skins.values() if s.get('painting') and s.get('name')}
+for path in map(Path, sys.argv[4:]):
+    if path.is_file():
+        names.update(json.loads(path.read_text(encoding="utf-8-sig")))
+import re
+def clean(raw):
+    name = re.sub(r'(?:\[\d+\])+$', '', raw.strip()).strip()
+    return re.sub(r'^.*?\.\s*\u76ae\u80a4\d+\s+(.+)$', r'\1', name).strip()
+names = {k: clean(v) if isinstance(v, str) else v for k, v in names.items()}
 Path(sys.argv[3]).write_text(json.dumps(names, ensure_ascii=False, sort_keys=True), encoding='utf-8')
 '@
-        $names | & $Python -B -X utf8 - $extract $cn "$stage\names.json"
+        $names | & $Python -B -X utf8 - $extract $cn "$stage\names.json" "$root\data\names.json" "$data\names.json"
         if ($LASTEXITCODE) { throw '名称表生成失败' }
     }
     # Never replace local imports or hand-maintained data.
-    foreach ($file in $files) {
+    foreach ($file in ($files + 'catalog-audit.json')) {
+        if ($Refresh -and $file -in 'names.json','live-catalog.json','skin-catalog.json','catalog-audit.json' -and
+            (Test-Path -LiteralPath "$data\$file")) {
+            [IO.File]::Replace("$stage\$file","$data\$file","$work\old-$file")
+            continue
+        }
         if (Test-Path -LiteralPath "$data\$file") { "保留已有 data\$file"; continue }
         [IO.File]::Move("$stage\$file","$data\$file")
         "已生成 data\$file"
@@ -96,7 +115,7 @@ Path(sys.argv[3]).write_text(json.dumps(names, ensure_ascii=False, sort_keys=Tru
         '本地名称、互动与语音表已写入 data\。在程序内下载时，关闭下载窗口即生效。手动执行脚本后请重新打开程序。'
     }
 } finally {
-    if ($work.StartsWith($root + '\scratch\fetch-') -and (Test-Path -LiteralPath $work)) {
+    if ($work.StartsWith($parent + '\fetch-') -and (Test-Path -LiteralPath $work)) {
         Remove-Item -LiteralPath $work -Recurse -Force
     }
     $scratch = Join-Path $root 'scratch'

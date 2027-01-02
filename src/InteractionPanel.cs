@@ -520,8 +520,8 @@ namespace AzurLaneL2D
                     {
                         string result = await LiveCatalog.Update(true);
                         if (IsDisposed || Disposing) return;
-                        LinkAgain();
-                        ShowNotice(result);
+                        UpdateLinkSummary(model as CubismModel);
+                        ShowNotice(result + " 重新打开预览后生效。");
                     }
                     catch (Exception ex)
                     {
@@ -756,14 +756,14 @@ namespace AzurLaneL2D
         private void UpdateLinkSummary(CubismModel live)
         {
             if (live == null || profile == null) return;
-            var entry = LiveCatalog.Get(live.Key);
+            var entry = live.RuleEntry;
             int count = entry == null || entry.Rules == null ? 0 : entry.Rules.Length;
             int timed = profile.States == null || profile.States.Timed == null ? 0 : profile.States.Timed.Count;
             ruleStats[0].Text = count.ToString();
             ruleStats[1].Text = timed.ToString();
             ruleStats[2].Text = profile.Zones.Count.ToString();
             int holds = count == 0 ? 0 : entry.Rules.Count(r => r != null && r.HoldActions != null);
-            string description = count > 0 ? "国服规则 " + count + " 条" : "本地模型";
+            string description = count > 0 ? (live.Snapshot.Source == "fallback" ? "本地回退 " : "国服规则 ") + count + " 条" : "本地模型";
             linkSummary.Text = description + " · 限时 " + timed + " · 长按 " + holds + "\n" +
                 model.Clips.Count + " 个动作及参数 · " + profile.Zones.Count + " 个触点\n" +
                 "补全 " + live.LinkedFiles + " 个引用，缺少 " + live.MissingMotions.Count + " 个动作";
@@ -833,6 +833,8 @@ namespace AzurLaneL2D
 
         private void SaveProfile()
         {
+            var live = model as CubismModel;
+            if (live != null) live.Engine.Attach(profile);
             clickSequence.Ensure(model as CubismModel, profile);
             UpdateSpineZones();
             string selected = Zone == null ? null : Zone.ZoneId;
@@ -861,7 +863,8 @@ namespace AzurLaneL2D
         {
             if (fetching) return;
             fetching = true;
-            ShowNotice("正在匹配角色语音…");
+            bool switching = Opening == OpeningMode.FormSwitch && once && !refresh;
+            if (!switching) ShowNotice("正在匹配角色语音…");
             try
             {
                 string previous = profile.AudioFolder;
@@ -885,7 +888,7 @@ namespace AzurLaneL2D
                 UpdateOath();
                 if (Zone == null) bindings.SelectedIndex = 0;
                 else ShowChoice(bindings, Zone.Cue, "缺失");
-                ShowNotice("已载入 " + voices.Files.Count + " 条语音");
+                if (!switching || !once) ShowNotice("已载入 " + voices.Files.Count + " 条语音");
                 if (refresh || !string.Equals(previous, voices.Folder, StringComparison.OrdinalIgnoreCase)) SaveProfile();
                 if ((interacted || once) && !profile.Muted && !manualPreview && !touchVoiceStart.HasValue && voiceOffset==0)
                 {

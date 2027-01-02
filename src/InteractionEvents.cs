@@ -15,12 +15,13 @@ namespace AzurLaneL2D
     internal sealed class LiveListener
     {
         public int Type { get; set; }
+        public LiveApplyRange[] ApplyIdle { get; set; }
         public LiveListenerChange[] Changes { get; set; }
-        public float Start { get; set; }
-        public int Mode { get; set; }
-        public float Smooth { get; set; }
-        public int DragDirect { get; set; }
-        public bool RangeAbs { get; set; }
+        public float? Start { get; set; }
+        public int? Mode { get; set; }
+        public float? Smooth { get; set; }
+        public int? DragDirect { get; set; }
+        public bool? RangeAbs { get; set; }
         public bool ResetOnIdleChange { get; set; }
     }
 
@@ -107,9 +108,8 @@ namespace AzurLaneL2D
 
         private bool Automatic(TouchZone zone)
         {
-            return zone != null && !string.IsNullOrEmpty(zone.Drawable) && !zone.ManualClick && !zone.ManualDrag &&
+            return zone != null && !string.IsNullOrEmpty(zone.Drawable) && !zone.ManualClick &&
                 !zone.Inactive && (zone.AutoClick == null || zone.AutoClick == zone.Click) &&
-                (zone.AutoDrag == null || zone.AutoDrag == zone.Drag) &&
                 (profile.Removed == null || !profile.Removed.Contains(zone.Drawable, StringComparer.OrdinalIgnoreCase));
         }
 
@@ -140,20 +140,22 @@ namespace AzurLaneL2D
 
         internal bool Allows(string action)
         {
-            if (entry == null || entry.Limits == null || string.IsNullOrEmpty(action) || action == "idle") return true;
-            foreach (var limit in entry.Limits)
-            {
-                float value;
-                if (limit != null && limit.Blocked != null && limit.Blocked.Contains(action, StringComparer.OrdinalIgnoreCase) &&
-                    model.TryReadParameter(limit.Parameter, out value) && value > limit.Minimum && value <= limit.Maximum)
-                    return false;
-            }
-            return true;
+            if (string.IsNullOrEmpty(action)) return true;
+            if (entry != null && entry.Limits != null)
+                foreach (var limit in entry.Limits)
+                {
+                    float value;
+                    if (limit != null && limit.Blocked != null && limit.Blocked.Contains(action, StringComparer.OrdinalIgnoreCase) &&
+                        model.TryReadParameter(limit.Parameter, out value) && value > limit.Minimum && value <= limit.Maximum)
+                        return false;
+                }
+            return model == null || model.Engine.Allows(action);
         }
 
         internal LiveRule Movement(TouchZone zone)
         {
-            if (entry == null || entry.Rules == null || !Automatic(zone)) return null;
+            if (entry == null || entry.Rules == null || zone == null || zone.ManualDrag || zone.Inactive ||
+                string.IsNullOrEmpty(zone.Drawable)) return null;
             return entry.Rules.FirstOrDefault(r => r != null && r.Type == 13 && r.MoveRate > 0 &&
                 string.Equals(r.Id, zone.Drawable, StringComparison.OrdinalIgnoreCase) &&
                 model.HasParameter(r.MoveInput) && model.HasParameter(r.Parameter) &&
@@ -167,6 +169,7 @@ namespace AzurLaneL2D
         internal bool Move(LiveRule rule, float dx, float dy, bool finished, out string action)
         {
             action = null;
+            if (model.Snapshot.Source == "official") return model.Engine.Move(rule, dx, dy, finished, out action);
             var input = entry.Rules.FirstOrDefault(r => r != null && r.Id == rule.Id && r.Parameter == rule.MoveInput &&
                 r.Axis != 0 && r.Range != null && r.Range.Length >= 2);
             if (input == null) return false;
@@ -223,6 +226,7 @@ namespace AzurLaneL2D
                 if (Math.Abs(value - gate.GateValue.Value) <= .050001f)
                 {
                     string action = InteractionProfile.Find(model, gate.Actions[0]);
+                    if (action.Length > 0 && !Allows(action)) continue;
                     if (action.Length > 0 && !counted) Applied(zone);
                     return action;
                 }
@@ -239,7 +243,7 @@ namespace AzurLaneL2D
 
         internal void Ensure(CubismModel live, InteractionProfile current, bool reset = false)
         {
-            var catalog = live == null ? null : LiveCatalog.Get(live.Key);
+            var catalog = live == null ? null : live.RuleEntry;
             bool rebuild = reset || model != live || profile != current || entry != catalog;
             if (rebuild)
             {
@@ -249,16 +253,22 @@ namespace AzurLaneL2D
             }
             model = live; profile = current; entry = catalog;
             if (model == null || profile == null) return;
+            if (rebuild) live.Engine.Attach(current);
             model.Board = profile.States == null ? null : profile.States.Board;
             if (rebuild && model.Board != null) model.Board.Reset();
             var listeners = new List<LiveRule>();
             foreach (var rule in entry == null || entry.Rules == null ? new LiveRule[0] : entry.Rules)
             {
                 if (rule == null || rule.Listener == null || !live.HasParameter(rule.Parameter)) continue;
-                if (rule.Listener.Type != 1 && rule.Listener.Type != 2) continue;
+                if (rule.Listener.Type != 1 && rule.Listener.Type != 2 && rule.Listener.Type != 3) continue;
                 // An empty drawable is a global listener, never a hit target.
-                if (!string.IsNullOrEmpty(rule.Id) && !Automatic(profile.Zones.FirstOrDefault(z =>
-                    string.Equals(z.Drawable, rule.Id, StringComparison.OrdinalIgnoreCase)))) continue;
+                if (!string.IsNullOrEmpty(rule.Id))
+                {
+                    var zone = profile.Zones.FirstOrDefault(z => string.Equals(z.Drawable, rule.Id, StringComparison.OrdinalIgnoreCase));
+                    // A listener-only drawable has no pointer capability of its own.
+                    if (zone != null && zone.ManualClick || profile.Removed != null &&
+                        profile.Removed.Contains(rule.Id, StringComparer.OrdinalIgnoreCase)) continue;
+                }
                 listeners.Add(rule);
             }
             live.ConfigureListeners(listeners);
@@ -267,12 +277,14 @@ namespace AzurLaneL2D
         internal void Advance(float seconds)
         {
             if (float.IsNaN(seconds) || float.IsInfinity(seconds) || seconds <= 0) return;
+            if (model != null) model.Engine.AdvanceCooldowns(seconds);
             foreach (var key in cooldowns.Keys.ToArray()) cooldowns[key] = Math.Max(0, cooldowns[key] - seconds);
         }
 
         internal bool CanTrigger(TouchZone zone)
         {
             var rule = Source(zone);
+            if (rule != null && model.Snapshot.Source == "official" && rule.Type == 2) return true;
             // Ordered type-6 sequences retain their established click behavior.
             if (rule == null || rule.Type == 6 || !(rule.LimitTime > 0)) return true;
             float remaining;
@@ -291,7 +303,11 @@ namespace AzurLaneL2D
         internal void Applied(TouchZone zone)
         {
             var rule = Source(zone);
-            if (rule == null) return;
+            if (rule == null)
+            {
+                if (model != null && Automatic(zone)) model.ListenerEvent(2, zone.Drawable);
+                return;
+            }
             if (rule.Type != 6 && rule.LimitTime > 0 && !float.IsInfinity(rule.LimitTime)) cooldowns[rule] = rule.LimitTime;
             model.ListenerEvent(2, zone.Drawable);
         }

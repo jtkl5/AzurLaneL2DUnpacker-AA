@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
@@ -124,7 +124,11 @@ namespace AzurLaneL2D
         {
             if (Inactive) return null;
             RectangleF rect = Bounds(model);
-            if (rect.IsEmpty) return null;
+            // Only the framing/editor hint is canvas-relative. A parked
+            // drawable must not pull the camera out to its off-stage pose.
+            if (model is CubismModel && !string.IsNullOrEmpty(Drawable))
+                rect.Intersect(new RectangleF(0, 0, 1, 1));
+            if (rect.Width <= 0 || rect.Height <= 0) return null;
             return new PointF(rect.X + rect.Width * .5f, rect.Y + rect.Height * .5f);
         }
     }
@@ -232,6 +236,13 @@ namespace AzurLaneL2D
 
         // Cross-trigger actions from the CN ship_l2d table. Albion's TouchDrag16
         // uses a body tap in this preview because its lantern layer is inactive.
+        private static Dictionary<string,string[]> Triggers(CubismModel live, string file)
+        {
+            if (live == null) return null;
+            if (live.IsLegacy) return ReadTriggers(file);
+            return live.RuleEntry == null ? null : live.RuleEntry.Triggers;
+        }
+
         private static Dictionary<string, string[]> ReadTriggers(string file)
         {
             string path = Path.Combine(AppPaths.BaseDir, "data", "interaction-actions.json");
@@ -338,9 +349,12 @@ namespace AzurLaneL2D
             }
             var live = model as CubismModel;
             if (live!=null) file=live.Key+".model3.json";
-            profile.States = InteractionStates.Read(file);
-            if (live!=null) profile.States=LiveCatalog.Link(live,profile.States);
-            profile.AddModelAreas(model, ReadTriggers(file));
+            if (live != null)
+            {
+                profile.States = LiveCatalog.Link(live, live.IsLegacy ? InteractionStates.Read(file) : null);
+                profile.AddModelAreas(model, Triggers(live, file));
+                live.Engine.Attach(profile);
+            }
             foreach (var zone in profile.Zones)
             {
                 zone.AutoClick=zone.Click;
@@ -370,13 +384,22 @@ namespace AzurLaneL2D
         public void Reconcile(InteractionProfile fresh, CubismModel model)
         {
             States=fresh.States;
+            // Old automatic channels may no longer exist after a whole-skin fallback.
+            // Keep the editor row, location and manual overrides, but retire stale bindings.
+            foreach (var old in Zones)
+            {
+                if (string.IsNullOrEmpty(old.Drawable) || fresh.Zones.Any(z =>
+                    string.Equals(z.Drawable, old.Drawable, StringComparison.OrdinalIgnoreCase))) continue;
+                if (!old.ManualClick && old.AutoClick != null && old.Click == old.AutoClick) old.Click = old.AutoClick = "";
+                if (!old.ManualDrag && old.AutoDrag != null && old.Drag == old.AutoDrag) old.Drag = old.AutoDrag = "";
+            }
             foreach (var basis in fresh.Zones)
             {
                 var zone=Zones.FirstOrDefault(z=>string.Equals(z.Drawable,basis.Drawable,StringComparison.OrdinalIgnoreCase));
                 if (zone==null)
                 {
                     if (Zones.Count<100 && (Removed==null || !Removed.Contains(basis.Drawable, StringComparer.OrdinalIgnoreCase)) &&
-                        (basis.IsDrag() || basis.Drawable.StartsWith("TouchIdle",StringComparison.OrdinalIgnoreCase)))
+                        (basis.IsDrag() || model.Engine.HasZone(basis.Drawable) || basis.Drawable.StartsWith("TouchIdle",StringComparison.OrdinalIgnoreCase)))
                         Zones.Add(basis);
                     continue;
                 }
@@ -392,6 +415,7 @@ namespace AzurLaneL2D
                 zone.AutoClick=basis.Click;
                 zone.AutoDrag=basis.Drag;
             }
+            model.Engine.Attach(this);
         }
 
         public void MarkRemoved(TouchZone zone)
@@ -416,18 +440,19 @@ namespace AzurLaneL2D
             int oldVersion = Version;
             Version = States != null && States.Drags != null ? 6 : 5;
             var live = model as CubismModel;
-            if (live == null) return;
+            if (live == null || live.Snapshot.Source == "basic") return;
             foreach (string id in live.DrawableIds)
             {
                 if (string.IsNullOrEmpty(id) || Zones.Count >= 100) continue;
                 // An explicit deletion must survive later binding migrations.
                 if (Removed != null && Removed.Contains(id, StringComparer.OrdinalIgnoreCase)) continue;
                 bool drag = id.StartsWith("TouchDrag", StringComparison.OrdinalIgnoreCase);
-                if (!drag && !id.StartsWith("TouchIdle", StringComparison.OrdinalIgnoreCase)) continue;
+                bool numbered = drag || id.StartsWith("TouchIdle", StringComparison.OrdinalIgnoreCase);
+                if (!numbered && !live.Engine.HasZone(id)) continue;
                 if (Zones.Any(z => string.Equals(z.Drawable, id, StringComparison.OrdinalIgnoreCase))) continue;
                 RectangleF box;
                 bool visible = HitDetection.TryDrawableBounds(model, id, out box);
-                string action = DefaultAction(model, id);
+                string action = numbered ? DefaultAction(model, id) : "";
                 var sequence = InteractionSequence.Lookup(live, id);
                 // Only newly supported drawables had no possible numbered binding.
                 bool newBinding = States != null && States.Drags != null &&
@@ -439,9 +464,9 @@ namespace AzurLaneL2D
                 if (!newBinding && visible && (oldVersion >= 2 || (oldVersion == 1 && drag))) continue;
                 if (!newBinding && oldVersion == 3 && States != null) continue;
                 string click = ClickAction(model, triggers, id, action);
-                string number = id.Substring("TouchDrag".Length);
+                string number = numbered ? id.Substring("TouchDrag".Length) : id;
                 var zone = new TouchZone { Name = (drag ? "拖动 " : "互动 ") + number, Drawable = id,
-                    Click = click, Drag = drag ? action : "", Cue = "" };
+                    Click = click, Drag = "", Cue = "" };
                 ApplyBindings(live, zone, action);
                 if (hasSequence && !string.IsNullOrEmpty(sequence.Sequence[0])) zone.Click = Find(live, sequence.Sequence[0]);
                 int cell = States == null || States.Board == null ? -1 : States.Board.Index(id);
@@ -450,7 +475,17 @@ namespace AzurLaneL2D
                     zone.Name = "落子 " + (cell + 1);
                     zone.Drag = zone.Click = "";
                 }
-                if (zone.Click.Length == 0 && !hasSequence && cell < 0) continue;
+                if (live.Engine.HasZone(id))
+                {
+                    // Register by the rule table's static capability. A zone that
+                    // only becomes available in another idle must still exist, so
+                    // Attach()/Refresh() can hide and restore it as scenes change.
+                    var capability = live.Engine.GetStaticCapability(zone);
+                    if (capability == ZoneCapability.None && !live.RuleEntry.Rules.Any(r => r.Id == id && r.Type == 7)) continue;
+                    if (!L2dRuleEngine.CanDrag(capability)) zone.Drag = "";
+                    if (!numbered) zone.Name = id;
+                }
+                else if (zone.Click.Length == 0 && !hasSequence && cell < 0 && string.IsNullOrEmpty(zone.Drag)) continue;
                 zone.SetBounds(box);
                 Zones.Add(zone);
             }
@@ -465,10 +500,7 @@ namespace AzurLaneL2D
                 zone.Click = target;
             if (States.Switches != null && States.Switches.TryGetValue(zone.Drawable, out toggle) && live.HasParameter(toggle.Parameter))
                 zone.Click = toggle.Parameter;
-            if (States.Drags != null && zone.IsDrag() && zone.Drag == numbered && zone.Click != numbered &&
-                States.Switches != null && States.Switches.ContainsKey(zone.Drawable))
-                zone.Drag = "";
-            if (States.Drags != null && zone.Drag == (zone.IsDrag() ? numbered : "") &&
+            if (States.Drags != null &&
                 States.Drags.TryGetValue(zone.Drawable, out target) &&
                 Find(live, target).Length > 0)
                 zone.Drag = target;
@@ -476,8 +508,8 @@ namespace AzurLaneL2D
 
         public void Upgrade(PreviewModel model, string file)
         {
-            States = InteractionStates.Read(file);
             var live = model as CubismModel;
+            States = live == null ? null : LiveCatalog.Link(live, live.IsLegacy ? InteractionStates.Read(file) : null);
             if (live != null && Version < 6 && States != null && States.Drags != null)
             {
                 foreach (var zone in Zones)
@@ -513,7 +545,7 @@ namespace AzurLaneL2D
             }
             Zones.RemoveAll(z => z.Drawable == "TouchIdle" && z.Click == "idle" &&
                 string.IsNullOrEmpty(z.Drag) && string.IsNullOrEmpty(z.Cue) && Find(model, "touch_idle").Length == 0);
-            var triggers = ReadTriggers(file);
+            var triggers = Triggers(live, file);
             if (Version < 2)
             {
                 Version = 1;
@@ -521,9 +553,8 @@ namespace AzurLaneL2D
                 {
                     if (!zone.IsDrag()) continue;
                     string action = DefaultAction(model, zone.Drawable);
-                    if (string.IsNullOrEmpty(zone.Drag)) zone.Drag = action;
                     if (string.IsNullOrEmpty(zone.Click) && string.IsNullOrEmpty(zone.Cue))
-                        zone.Click = ClickAction(model, triggers, zone.Drawable, zone.Drag);
+                        zone.Click = ClickAction(model, triggers, zone.Drawable, action);
                 }
             }
             AddModelAreas(model, triggers);
@@ -544,7 +575,7 @@ namespace AzurLaneL2D
                 string.IsNullOrEmpty(zone.AutoDrag) || zone.Drag != zone.AutoDrag || zone.Click != zone.AutoClick ||
                 States == null || (States.Switches != null && States.Switches.ContainsKey(zone.Drawable)) ||
                 (States.Focus != null && States.Focus.ContainsKey(zone.Drawable))) return null;
-            var entry = LiveCatalog.Get(live.Key);
+            var entry = live.RuleEntry;
             if (entry == null || entry.Rules == null) return null;
             var rule = entry.Rules.FirstOrDefault(r => r != null &&
                 string.Equals(r.Id, zone.Drawable, StringComparison.OrdinalIgnoreCase));
@@ -558,21 +589,6 @@ namespace AzurLaneL2D
                 !actions.Contains(horizontal, StringComparer.OrdinalIgnoreCase) ||
                 !actions.Contains(vertical, StringComparer.OrdinalIgnoreCase)) return null;
             return Math.Abs(dx * live.Size.X) > Math.Abs(dy * live.Size.Y) ? horizontal : vertical;
-        }
-
-        public bool UseClickForDrag(CubismModel live, TouchZone zone)
-        {
-            if (live == null || zone == null || string.IsNullOrEmpty(zone.Click) || States == null)
-                return false;
-            bool automatic = string.IsNullOrEmpty(zone.Drag) ||
-                (zone.IsDrag() && zone.Drag == DefaultAction(live, zone.Drawable));
-            if (automatic && FocusIdle(live, zone) != null) return true;
-            if (States.After == null || !States.After.ContainsKey(zone.Click)) return false;
-            if (string.IsNullOrEmpty(zone.Drag) || live.IsParameter(zone.Drag)) return true;
-            // The number in TouchDragN can be different from the clip bound to it.
-            string configured;
-            return automatic && States.Focus != null && States.Actions != null &&
-                States.Actions.TryGetValue(zone.Drawable, out configured) && configured == zone.Click;
         }
 
         internal void BindAvailability()
@@ -648,59 +664,78 @@ namespace AzurLaneL2D
             return zone.Click;
         }
 
+        internal TouchSwitch DragSwitch(TouchZone zone, CubismModel live)
+        {
+            if (zone == null || zone.ManualDrag || live == null || string.IsNullOrEmpty(zone.Drawable)) return null;
+            TouchSwitch rule;
+            if (States != null && States.Switches != null && States.Switches.TryGetValue(zone.Drawable, out rule) &&
+                rule.DragAxis != 0) return rule;
+            return SwitchFor(zone, live);
+        }
+
         public TouchSwitch SwitchFor(TouchZone zone, CubismModel live)
         {
             if (zone == null || live == null || string.IsNullOrEmpty(zone.Drawable)) return null;
-            if (States == null) return live.NamedSwitch(zone);
+            if (zone.ManualClick || live.Snapshot.Source == "basic") return null;
+            if (States == null) return live.IsLegacy ? live.NamedSwitch(zone) : null;
             TouchSwitch toggle;
             if (States.Switches == null || !States.Switches.TryGetValue(zone.Drawable, out toggle))
-                return live.NamedSwitch(zone);
+                return live.IsLegacy ? live.NamedSwitch(zone) : null;
             if (zone.Click != toggle.Parameter) return null;
             return toggle;
         }
 
         // The canvas axes have different pixel scales. Compare distances in screen pixels.
-        public TouchZone Hit(PreviewModel model, PointF point, bool drag, TouchZone selected, SizeF canvas, float radius,
-            Dictionary<TouchZone, PointF> markerPositions = null)
+        internal struct Candidates
         {
-            TouchZone best = null;
-            int bestRank = int.MaxValue;
-            float closest = radius * radius;
+            internal TouchZone ClickZone, DragZone;
+        }
+
+        private struct Candidate
+        {
+            internal TouchZone Zone;
+            private int priority, order;
+            private double area;
+
+            internal void Consider(TouchZone zone, int rank, double size, int sourceOrder)
+            {
+                if (Zone != null && (rank < priority || (rank == priority &&
+                    (size > area || (size == area && sourceOrder < order))))) return;
+                Zone = zone;
+                priority = rank;
+                area = size;
+                order = sourceOrder;
+            }
+        }
+
+        internal static ZoneCapability Capability(PreviewModel model, TouchZone zone)
+        {
             var live = model as CubismModel;
+            if (live != null) return live.Engine.GetCapability(zone);
+            bool click = !string.IsNullOrEmpty(zone.Click) || !string.IsNullOrEmpty(zone.Cue);
+            if (!string.IsNullOrEmpty(zone.Drag)) return click ? ZoneCapability.ClickAndDrag : ZoneCapability.DragFree;
+            return click ? ZoneCapability.Click : ZoneCapability.None;
+        }
+
+        internal Candidates HitCandidates(PreviewModel model, PointF point, TouchZone timed)
+        {
+            var live = model as CubismModel;
+            Candidate click = new Candidate(), drag = new Candidate();
             foreach (var zone in Zones)
             {
-                PointF? center = zone.Center(model);
-                if (!center.HasValue) continue;
-                PointF marker;
-                if (markerPositions != null && markerPositions.TryGetValue(zone, out marker)) center = marker;
-                float dx = (point.X - center.Value.X) * canvas.Width;
-                float dy = (point.Y - center.Value.Y) * canvas.Height;
-                float distance = dx * dx + dy * dy;
-                // Model coordinates can differ by a fraction of one physical
-                // pixel. The pointer cannot distinguish those source centers.
-                if (markerPositions == null && Math.Abs(dx) <= .501f && Math.Abs(dy) <= .501f) distance = 0;
-                if (distance > closest) continue;
-                int rank = zone == selected ? -10 : 0;
-                if (string.IsNullOrEmpty(zone.Drawable)) rank -= 2;
-                if (drag && !string.IsNullOrEmpty(zone.Drag)) rank--;
-                if (!drag && zone.IsDrag()) rank++;
-                if (!drag && zone.Name == "普通触摸") rank++;
-                if (live != null && live.IsParameter(drag ? zone.Drag : zone.Click)) rank++;
-                if (distance == closest && best != null)
-                {
-                    // At a shared source, let a tap use the first binding and a
-                    // drag reach the other. The separated markers keep both gestures.
-                    bool shared = markerPositions == null && best != selected && zone != selected &&
-                        (distance == 0 || center == best.Center(model)) &&
-                        ((zone.IsDrag() && best.IsDrag()) || (zone.IsIdleButton() && best.IsIdleButton())) &&
-                        (zone.Click != best.Click || zone.Drag != best.Drag);
-                    if (shared ? !drag : rank >= bestRank) continue;
-                }
-                bestRank = rank;
-                closest = distance;
-                best = zone;
+                double area;
+                if (!HitDetection.Contains(model, zone, point, out area)) continue;
+                var capability = Capability(model, zone);
+                bool custom = string.IsNullOrEmpty(zone.Drawable);
+                if (zone == timed || capability == ZoneCapability.Click || capability == ZoneCapability.ClickAndDrag ||
+                    capability == ZoneCapability.Hold)
+                    click.Consider(zone, zone == timed ? 2 : custom || zone.ManualClick ? 1 : 0, area,
+                        live == null ? 0 : live.Engine.SourceOrder(zone, false));
+                if (L2dRuleEngine.CanDrag(capability))
+                    drag.Consider(zone, custom || zone.ManualDrag ? 1 : 0, area,
+                        live == null ? 0 : live.Engine.SourceOrder(zone, true));
             }
-            return best;
+            return new Candidates { ClickZone = click.Zone, DragZone = drag.Zone };
         }
 
         // Each preview is a separate process. Compare its original snapshot

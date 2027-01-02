@@ -105,40 +105,16 @@ namespace AzurLaneL2D
             if(rule!=null && live!=null) return rule.Visible(live.SelectedLabel,InTransition);
             return !InTransition && (Editing || SelectedZone!=null || Tips==null || Tips.Count==0 || zone.ManualClick || zone.ManualDrag || string.IsNullOrEmpty(zone.Drawable));
         }
-        private PointF? TipCenter(TouchZone zone,float pixels)
+        private PointF? TipCenter(TouchZone zone, float pixels)
         {
-            if(!zone.Center(model).HasValue) return null;
-            var center=MarkerCenter(zone);
-            var rule=Rule(zone);
-            if(rule==null || !center.HasValue || pixels<=0) return center;
-            float unit=PreviewTheme.Dpi(this)/96f;
-            return new PointF(center.Value.X+rule.X*unit/(model.Size.X*pixels),
-                center.Value.Y-rule.Y*unit/(model.Size.Y*pixels));
+            PointF p;
+            return drawnCenters.TryGetValue(zone, out p) ? (PointF?)p : null;
         }
-        private TouchZone TipHit(PointF point,float pixels,bool drag)
-        {
-            if(!ShowZones || Editing || Tips==null || Tips.Count==0 || TimedTarget!=null || SelectedZone!=null) return null;
-            TouchZone best=null;
-            float nearest=float.MaxValue;
-            foreach(var zone in Profile.Zones)
-            {
-                if(!TipVisible(zone)) continue;
-                var center=TipCenter(zone,pixels);
-                if(!center.HasValue) continue;
-                var rule=Rule(zone);
-                float dx=(point.X-center.Value.X)*pixels*model.Size.X;
-                float dy=(point.Y-center.Value.Y)*pixels*model.Size.Y;
-                float pad=drag ? 0 : ClickRadius-MarkerRadius;
-                float x=dx/(MarkerRadius*(rule==null?1:rule.ScaleX)+pad);
-                float y=dy/(MarkerRadius*(rule==null?1:rule.ScaleY)+pad);
-                float distance=dx*dx+dy*dy;
-                if(x*x+y*y<=1 && distance<nearest) { best=zone; nearest=distance; }
-            }
-            return best;
-        }
+
         private TouchZone hoveredTip;
         private string tipText;
         private Size bubbleSize;
+        private int bubbleDpi, bubbleWidth;
         internal PointF? PointerGaze
         {
             get { return FollowPointer ? GazeAt(PointToClient(Cursor.Position)) : null; }
@@ -379,7 +355,11 @@ namespace AzurLaneL2D
         private int overlayLimit;
         private string renderedCaption;
         private TouchZone pressedZone, dragZone;
-        public Func<TouchZone, bool> CanDragZone;
+        private bool consumedOnDown, suppressClick;
+        private PointF pressPoint;
+        private float pressPixels;
+        internal event Action<TouchZone> DragCancelled;
+        internal Action<TouchZone> PointerDownZone;
         public event Action<TouchZone, PointF, PointF, bool> Dragged;
         public event Action<RectangleF> BoxDrawn;
         private Point pressed;
@@ -387,8 +367,13 @@ namespace AzurLaneL2D
         private bool panning, tracking, moved;
         private MouseButtons gestureButton;
         internal bool GestureActive { get { return tracking || panning; } }
-        internal TouchZone HeldZone { get { return tracking && !moved && !Editing ? pressedZone : null; } }
-        internal int HoldStep;
+        internal TouchZone HeldZone { get { return tracking && !moved && !consumedOnDown && !Editing ? pressedZone : null; } }
+        private int holdStep;
+        internal int HoldStep
+        {
+            get { return holdStep; }
+            set { holdStep = value; if (value > 0) suppressClick = true; }
+        }
         internal readonly System.Diagnostics.Stopwatch HoldClock = new System.Diagnostics.Stopwatch();
         internal event Action UserInput;
         private RectangleF outline;
@@ -413,12 +398,11 @@ namespace AzurLaneL2D
                 return Math.Min(radius, scene.Height * pixels * factor);
             }
         }
-        // Add a small DPI-scaled margin for taps without enlarging the artwork
-        // or the radius used to start a drag.
-        private float ClickRadius { get { return MarkerRadius + 3f * PreviewTheme.Dpi(this) / 96f; } }
-
-        private readonly Dictionary<TouchZone, PointF> markerPositions = new Dictionary<TouchZone, PointF>();
-        private TouchZone[] activeZones = new TouchZone[0];
+        // Render-only. Neither mouse dispatch nor editor placement reads these offsets.
+        private readonly Dictionary<TouchZone, PointF> drawnCenters = new Dictionary<TouchZone, PointF>();
+        private readonly System.Diagnostics.Stopwatch cameraClock = System.Diagnostics.Stopwatch.StartNew();
+        private PointF targetOffset;
+        private float targetZoom = 1;
         private bool manualFraming;
         private string fittedPose;
         private string measuredPose;
@@ -426,7 +410,6 @@ namespace AzurLaneL2D
         private Size fittedSize;
         private PointF fittedOffset;
         private float fittedZoom;
-        private PointF[] activeCenters = new PointF[0];
         private PointF offset;
         private Point anchor;
         private float zoom = 1;
@@ -973,14 +956,20 @@ namespace AzurLaneL2D
             manualFraming = false;
             fittedSize = Size.Empty;
             fittedPose = null;
-            markerPositions.Clear();
+            drawnCenters.Clear();
+            BaseView(out zoom, out offset);
+            SyncCamera();
+        }
+
+        private void BaseView(out float scale, out PointF shift)
+        {
             // The initial silhouette is a single frame. Allow room for motion
             // on both sides of a transparent Live2D figure.
             float pixels = model.IsolatedFigure
                 ? Math.Min(Width / scene.Width, Height / scene.Height) * (model is CubismModel ? .88f : .96f)
                 : Math.Max(Width / scene.Width, Height / scene.Height) * 1.025f;
-            zoom = pixels / Math.Min(Width / model.Size.X, Height / model.Size.Y);
-            offset = new PointF((model.Size.X * .5f - scene.X - scene.Width * .5f) * pixels,
+            scale = pixels / Math.Min(Width / model.Size.X, Height / model.Size.Y);
+            shift = new PointF((model.Size.X * .5f - scene.X - scene.Width * .5f) * pixels,
                 (model.Size.Y * .5f - scene.Y - scene.Height * .5f) * pixels);
             // Keep the head in frame when a wide viewport crops a painted background.
             RectangleF head;
@@ -988,7 +977,7 @@ namespace AzurLaneL2D
             {
                 float top = (head.Top * model.Size.Y - scene.Y) * pixels;
                 float crop = Math.Max(0, (scene.Height * pixels - Height) * .5f);
-                offset.Y += Math.Min(crop, Math.Max(0, crop - top + MarkerRadius));
+                shift.Y += Math.Min(crop, Math.Max(0, crop - top + MarkerRadius));
             }
             // A transparent figure has its own frame, independent of window aspect.
             if (model.IsolatedFigure)
@@ -1000,78 +989,74 @@ namespace AzurLaneL2D
             // Generic Spine points are fractions of the visible picture.
             // User-drawn boxes and Live2D meshes use the original model space.
             float w = Width / (pixels * model.Size.X), h = Height / (pixels * model.Size.Y);
-            model.TouchFrame = new RectangleF(.5f - (.5f + offset.X / Width) * w,
-                .5f - (.5f + offset.Y / Height) * h, w, h);
+            model.TouchFrame = new RectangleF(.5f - (.5f + shift.X / Width) * w,
+                .5f - (.5f + shift.Y / Height) * h, w, h);
         }
 
         internal void TargetsChanged()
         {
             measuredPose = null;
-            markerPositions.Clear();
+            drawnCenters.Clear();
         }
 
-        // Update hit targets every frame but fit the camera only once per pose and viewport.
+        private void SyncCamera()
+        {
+            targetOffset = offset;
+            targetZoom = zoom;
+            cameraClock.Restart();
+        }
+
+        private void EaseCamera(double dt)
+        {
+            if (manualFraming || Editing || GestureActive) return;
+            float k = (float)(1 - Math.Exp(-12 * dt));
+            offset.X += (targetOffset.X - offset.X) * k;
+            offset.Y += (targetOffset.Y - offset.Y) * k;
+            zoom += (targetZoom - zoom) * k;
+        }
+
         private void LayoutControls()
         {
-            markerPositions.Clear();
-            if (model == null || Profile == null || InTransition ||
-                scene.IsEmpty || Width < 64 || Height < 64) return;
-            if (activeCenters.Length < Profile.Zones.Count)
-            {
-                activeCenters = new PointF[Profile.Zones.Count];
-                activeZones = new TouchZone[Profile.Zones.Count];
-            }
-            int count = 0;
+            if (model == null || Profile == null || InTransition || scene.IsEmpty || Width < 64 || Height < 64 ||
+                manualFraming || Editing || GestureActive) return;
+            var live = model as CubismModel;
+            string pose = live == null ? null : live.SelectedLabel;
+            if (live != null && (string.IsNullOrEmpty(pose) || !CubismModel.IsIdle(pose))) return;
+            if (fittedSize == ClientSize && fittedPose == pose) return;
             float left = float.MaxValue, right = float.MinValue, top = left, bottom = right;
-            float nearest = float.MaxValue;
             foreach (var zone in Profile.Zones)
             {
                 var center = zone.Center(model);
                 if (!center.HasValue) continue;
-                var p = new PointF((center.Value.X - .5f) * model.Size.X,
-                                   (center.Value.Y - .5f) * model.Size.Y);
-                for (int i = 0; i < count; i++)
-                {
-                    float dx = p.X - activeCenters[i].X, dy = p.Y - activeCenters[i].Y;
-                    nearest = Math.Min(nearest, dx * dx + dy * dy);
-                }
-                activeZones[count] = zone;
-                activeCenters[count++] = p;
-                left = Math.Min(left, p.X); right = Math.Max(right, p.X);
-                top = Math.Min(top, p.Y); bottom = Math.Max(bottom, p.Y);
+                float x = (center.Value.X - .5f) * model.Size.X;
+                float y = (center.Value.Y - .5f) * model.Size.Y;
+                left = Math.Min(left, x); right = Math.Max(right, x);
+                top = Math.Min(top, y); bottom = Math.Max(bottom, y);
             }
             float unit = Math.Min(Width / model.Size.X, Height / model.Size.Y);
-            float pixels = unit * zoom;
-            var live = model as CubismModel;
-            string pose = live == null ? null : live.SelectedLabel;
-            if (!manualFraming && !Editing && !Capture &&
-                (fittedSize != ClientSize || fittedPose != pose))
+            BaseView(out targetZoom, out targetOffset);
+            float pixels = unit * targetZoom;
+            // Reuse an idle's travel range on resize, including changes to
+            // full screen. Some timed stages start with no visible target.
+            if (live != null && pose != null)
             {
-                // Reuse an idle's travel range on resize, including changes to
-                // full screen. Some timed stages start with no visible target.
-                if (live != null && pose != null)
+                if (measuredPose != pose)
                 {
-                    if (measuredPose != pose)
-                    {
-                        var states = Profile.States;
-                        bool timed = states != null && states.Timed != null && states.Timed.ContainsKey(pose);
-                        measuredPose = live.MeasureIdleTargets(Profile.Zones, timed, out idleSpan) ? pose : null;
-                    }
-                    if (measuredPose == pose && idleSpan.HasValue)
-                    {
-                        var span = idleSpan.Value;
-                        left = Math.Min(left, (span.Left - .5f) * model.Size.X);
-                        right = Math.Max(right, (span.Right - .5f) * model.Size.X);
-                        top = Math.Min(top, (span.Top - .5f) * model.Size.Y);
-                        bottom = Math.Max(bottom, (span.Bottom - .5f) * model.Size.Y);
-                    }
+                    var states = Profile.States;
+                    bool timed = states != null && states.Timed != null && states.Timed.ContainsKey(pose);
+                    measuredPose = live.MeasureIdleTargets(Profile.Zones, timed, out idleSpan) ? pose : null;
                 }
-                if (left > right) return;
-                if (fittedSize == ClientSize && fittedPose != pose)
+                if (measuredPose == pose && idleSpan.HasValue)
                 {
-                    CenterView();
-                    pixels = unit * zoom;
+                    var span = idleSpan.Value;
+                    left = Math.Min(left, (span.Left - .5f) * model.Size.X);
+                    right = Math.Max(right, (span.Right - .5f) * model.Size.X);
+                    top = Math.Min(top, (span.Top - .5f) * model.Size.Y);
+                    bottom = Math.Max(bottom, (span.Bottom - .5f) * model.Size.Y);
                 }
+            }
+            if (left <= right)
+            {
                 // Reserve space for animated targets on both axes.
                 float padX = Math.Min(Width * .2f, Math.Max(2 * MarkerRadius, Width * .10f));
                 float padY = Math.Min(Height * .2f, Math.Max(2 * MarkerRadius, Height * .12f));
@@ -1085,72 +1070,143 @@ namespace AzurLaneL2D
                                        (Height - padY - padBottom) / Math.Max(.001f, bottom - top));
                 if (pixels > limit)
                 {
-                    offset = new PointF(offset.X * limit / pixels, offset.Y * limit / pixels);
+                    targetOffset = new PointF(targetOffset.X * limit / pixels, targetOffset.Y * limit / pixels);
                     pixels = limit;
-                    zoom = pixels / unit;
+                    targetZoom = pixels / unit;
                 }
-                offset.X = FitAxis(offset.X, Width, left * pixels, right * pixels, padX);
-                offset.Y = Math.Max(-Height * .5f + padY - top * pixels,
-                    Math.Min(offset.Y, Height * .5f - padBottom - bottom * pixels));
-                fittedPose = pose;
-                fittedSize = ClientSize;
-                fittedOffset = offset;
-                fittedZoom = zoom;
+                targetOffset.X = FitAxis(targetOffset.X, Width, left * pixels, right * pixels, padX);
+                targetOffset.Y = Math.Max(-Height * .5f + padY - top * pixels,
+                    Math.Min(targetOffset.Y, Height * .5f - padBottom - bottom * pixels));
             }
-            float gap = 2 * ClickRadius + 3;
-            if (count > 1 && nearest * pixels * pixels < gap * gap)
-                SeparateMarkers(count, pixels, gap);
+            fittedPose = pose;
+            fittedSize = ClientSize;
+            fittedOffset = targetOffset;
+            fittedZoom = targetZoom;
         }
 
-        // Project only crowded markers apart. Keep the original mesh and saved
-        // boxes unchanged, and use the same temporary centres for mouse input.
-        private void SeparateMarkers(int count, float pixels, float gap)
+        private RectangleF VisibleCanvas(float padX, float padY, float pixels)
         {
-            float x0 = Width * .5f + offset.X, y0 = Height * .5f + offset.Y;
-            float edge = ClickRadius + 1;
-            for (int i = 0; i < count; i++)
-                activeCenters[i] = new PointF(x0 + activeCenters[i].X * pixels,
-                                              y0 + activeCenters[i].Y * pixels);
-            for (int pass = 0; pass < 12; pass++)
-            {
-                bool moved = false;
-                for (int i = 1; i < count; i++)
-                for (int j = 0; j < i; j++)
-                {
-                    var a = activeCenters[i];
-                    var b = activeCenters[j];
-                    float dx = a.X - b.X, dy = a.Y - b.Y;
-                    float distance = (float)Math.Sqrt(dx * dx + dy * dy);
-                    if (distance >= gap - .05f) continue;
-                    float push = (gap - distance) * .5f;
-                    dx = distance < .001f ? push : dx * push / distance;
-                    dy = distance < .001f ? 0 : dy * push / distance;
-                    activeCenters[i] = MoveMarker(a, dx, dy, edge);
-                    activeCenters[j] = MoveMarker(b, -dx, -dy, edge);
-                    moved = true;
-                }
-                if (!moved) break;
-            }
-            for (int i = 0; i < count; i++)
-            {
-                var p = activeCenters[i];
-                markerPositions[activeZones[i]] = new PointF(.5f + (p.X-x0)/(model.Size.X*pixels),
-                                                             .5f + (p.Y-y0)/(model.Size.Y*pixels));
-            }
-        }
-
-        private PointF MoveMarker(PointF p, float dx, float dy, float edge)
-        {
-            // Manual pan/zoom can intentionally leave controls off screen.
-            if (p.X < 0 || p.Y < 0 || p.X > Width || p.Y > Height) return p;
-            return new PointF(Math.Max(edge, Math.Min(Width-edge, p.X+dx)),
-                              Math.Max(edge, Math.Min(Height-edge, p.Y+dy)));
+            float w = pixels * model.Size.X, h = pixels * model.Size.Y;
+            return new RectangleF(.5f + (padX - Width/2f - offset.X)/w,
+                .5f + (padY - Height/2f - offset.Y)/h, (Width-2*padX)/w, (Height-2*padY)/h);
         }
 
         private PointF? MarkerCenter(TouchZone zone)
         {
+            float pixels = Math.Min(Width/model.Size.X, Height/model.Size.Y) * zoom;
+            if (pixels <= 0) return null;
+            var anchor = VisibleMarker(zone, pixels, null, MarkerRadius);
+            if (!anchor.HasValue || OwnsMarker(zone, anchor.Value)) return anchor;
+            // Queries outside DrawZones must also find an exposed point, independent of render offsets.
+            var hits = CandidatesAt(anchor.Value);
+            var owner = hits.ClickZone ?? hits.DragZone;
+            if (owner == null) return anchor;
+            var box = RectangleF.Intersect(VisibleCanvas(0, 0, pixels), zone.Bounds(model));
+            var cover = owner.Bounds(model);
+            float best = 0;
+            foreach (var slice in new[] {
+                RectangleF.FromLTRB(box.Left, box.Top, cover.Left, box.Bottom),
+                RectangleF.FromLTRB(cover.Right, box.Top, box.Right, box.Bottom),
+                RectangleF.FromLTRB(box.Left, box.Top, box.Right, cover.Top),
+                RectangleF.FromLTRB(box.Left, cover.Bottom, box.Right, box.Bottom) })
+            {
+                if (slice.Width <= 0 || slice.Height <= 0 || slice.Width*slice.Height <= best) continue;
+                PointF exposed;
+                if (!HitDetection.TryVisibleAnchor(model, zone, slice, out exposed) || !OwnsMarker(zone, exposed)) continue;
+                anchor = exposed;
+                best = slice.Width*slice.Height;
+            }
+            return anchor;
+        }
+
+        private PointF? VisibleMarker(TouchZone zone, float pixels, SkinTags.Tip rule, float radius)
+        {
+            float padX = radius*(rule == null ? 1 : rule.ScaleX) + 3;
+            float padY = radius*(rule == null ? 1 : rule.ScaleY) + 3;
+            var view = VisibleCanvas(padX, padY, pixels);
             PointF p;
-            return markerPositions.TryGetValue(zone, out p) ? p : zone.Center(model);
+            if (!HitDetection.TryVisibleAnchor(model, zone, view, out p))
+            {
+                view = VisibleCanvas(0, 0, pixels);
+                if (!HitDetection.TryVisibleAnchor(model, zone, view, out p)) return null;
+            }
+            return p;
+        }
+
+        private bool OwnsMarker(TouchZone zone, PointF point)
+        {
+            if (Editing || InTransition || Profile == null || Profile.DisableTouch) return true;
+            var hits = CandidatesAt(point);
+            return hits.ClickZone == zone || hits.DragZone == zone;
+        }
+
+        private bool Crowded(PointF p, float pixels, float gap)
+        {
+            foreach (var other in drawnCenters.Values)
+            {
+                float x = (p.X-other.X)*model.Size.X*pixels;
+                float y = (p.Y-other.Y)*model.Size.Y*pixels;
+                if (x*x+y*y < gap*gap) return true;
+            }
+            return false;
+        }
+
+        private void PlaceMarker(TouchZone zone, float pixels, SkinTags.Tip rule)
+        {
+            LayoutMarker(zone, pixels, rule, MarkerRadius, PreviewTheme.Dpi(this)/96f);
+        }
+
+        private void LayoutMarker(TouchZone zone, float pixels, SkinTags.Tip rule, float radius, float unit)
+        {
+            float gap = 2f*radius + 4f*unit;
+            var anchor = VisibleMarker(zone, pixels, rule, radius);
+            if (!anchor.HasValue) return;
+            PointF p = anchor.Value;
+            var view = VisibleCanvas(radius*(rule == null ? 1 : rule.ScaleX) + 3,
+                radius*(rule == null ? 1 : rule.ScaleY) + 3, pixels);
+            float w = pixels*model.Size.X, h = pixels*model.Size.Y;
+            double area;
+            if (rule != null)
+            {
+                var shifted = new PointF(p.X + rule.X*unit/w, p.Y - rule.Y*unit/h);
+                if (view.Contains(shifted) && HitDetection.Contains(model, zone, shifted, out area)) p = shifted;
+            }
+            if (Crowded(p, pixels, gap) || !OwnsMarker(zone, p))
+            {
+                var box = RectangleF.Intersect(view, zone.Bounds(model));
+                float best = float.PositiveInfinity;
+                PointF chosen = p;
+                Action<PointF, bool> consider = (test, precise) => {
+                    float dx = (test.X-p.X)*w, dy = (test.Y-p.Y)*h;
+                    float distance = dx*dx + dy*dy;
+                    if (distance >= best || !view.Contains(test) || Crowded(test, pixels, gap)) return;
+                    double weight;
+                    if (precise && (!box.Contains(test) || !HitDetection.Contains(model, zone, test, out weight)
+                        || !OwnsMarker(zone, test))) return;
+                    chosen = test;
+                    best = distance;
+                };
+                Action<float, bool> ring = (distance, precise) => {
+                    for (int i = 0; i < 16; ++i)
+                    {
+                        double angle = i*Math.PI/8;
+                        consider(new PointF(p.X + (float)(distance*Math.Cos(angle))/w,
+                            p.Y + (float)(distance*Math.Sin(angle))/h), precise);
+                    }
+                };
+                ring(gap, true);
+                ring(gap*1.35f, true);
+                ring(gap*1.75f, true);
+                for (int i = 0; i < 5; ++i)
+                    for (int j = 0; j < 5; ++j)
+                        consider(new PointF(box.Left + box.Width*(i+.5f)/5, box.Top + box.Height*(j+.5f)/5), true);
+                if (float.IsInfinity(best) && !Crowded(p, pixels, gap)) best = 0;
+                for (float d = gap+.01f; float.IsInfinity(best) && d <= Width+Height; d += gap)
+                    ring(d, false);
+                if (float.IsInfinity(best)) return;
+                p = chosen;
+            }
+            drawnCenters[zone] = p;
         }
 
         internal TouchZone EnclosedMarker(RectangleF box)
@@ -1196,7 +1252,10 @@ namespace AzurLaneL2D
                 MeasureScene();
                 CenterView();
             }
+            double elapsed = cameraClock.Elapsed.TotalSeconds;
+            cameraClock.Restart();
             LayoutControls();
+            EaseCamera(Math.Min(elapsed, .05));
             float pixels = Math.Min(Width / model.Size.X, Height / model.Size.Y) * zoom;
             DrawScene(Width, Height, pixels, offset, false);
             if (Immersive && Width >= 128 && Height >= 72) DrawHarbor();
@@ -1404,19 +1463,21 @@ namespace AzurLaneL2D
             glOrtho(0, Width, Height, 0, -1, 1);
             glBlendFunc(One, OneMinusSrcAlpha);
             glColor4f(1, 1, 1, 1);
+            drawnCenters.Clear();
             if (TimedTarget != null && !InTransition)
             {
                 DrawMarker(MarkerCenter(TimedTarget), markers[1], pixels);
                 return;
             }
             foreach (var zone in Profile.Zones)
-                {
-                if(!TipVisible(zone)) continue;
-                var rule=Rule(zone);
-                int style=zone==SelectedZone ? 1 : 0;
-                if(style==0 && rule!=null && !string.IsNullOrEmpty(rule.Icon) && rule.Icon.Length==7)
-                    style=rule.Icon[6]-'2'+3;
-                DrawMarker(TipCenter(zone,pixels),markers[style],pixels,rule);
+            {
+                if (!TipVisible(zone)) continue;
+                var rule = Rule(zone);
+                var capability = InteractionProfile.Capability(model, zone);
+                if (capability == ZoneCapability.None && !Editing && zone != SelectedZone) continue;
+                int style = zone == SelectedZone ? 1 : MarkerStyle(capability);
+                PlaceMarker(zone, pixels, rule);
+                DrawMarker(TipCenter(zone, pixels), markers[style], pixels, rule);
             }
             if (!outline.IsEmpty)
                 DrawMarker(new PointF(outline.X + outline.Width / 2, outline.Y + outline.Height / 2), markers[1], pixels);
@@ -1424,36 +1485,73 @@ namespace AzurLaneL2D
                 DrawTip(hoveredTip,pixels);
         }
 
-        private void DrawTip(TouchZone zone,float pixels)
+        private static int MarkerStyle(ZoneCapability capability)
         {
-            var center=TipCenter(zone,pixels);
-            if(!center.HasValue || Width<90 || Height<55) return;
-            string label=(zone.Name ?? zone.Drawable ?? "互动")+"  "+(string.IsNullOrEmpty(zone.Drag)?"点击":string.IsNullOrEmpty(zone.Click)?"滑动":"点击 / 滑动");
-            if(tipText!=label || bubbleSize.Width>Width)
+            switch (capability)
             {
-                tipText=label;
-                int pad=Math.Max(6,8*PreviewTheme.Dpi(this)/96);
-                using(var font=UiTheme.F(9,FontStyle.Bold))
+                case ZoneCapability.DragVertical: return 3;
+                case ZoneCapability.DragHorizontal: return 4;
+                case ZoneCapability.DragFree: return 5;
+                case ZoneCapability.Hold: return 6;
+                case ZoneCapability.ClickAndDrag: return 7;
+                default: return 0;
+            }
+        }
+
+        private static string GestureName(ZoneCapability capability)
+        {
+            switch (capability)
+            {
+                case ZoneCapability.DragVertical: return "上下滑动";
+                case ZoneCapability.DragHorizontal: return "左右滑动";
+                case ZoneCapability.DragFree: return "自由拖动";
+                case ZoneCapability.Hold: return "长按";
+                case ZoneCapability.ClickAndDrag: return "点击 / 滑动";
+                default: return "点击";
+            }
+        }
+
+        private void DrawTip(TouchZone zone, float pixels)
+        {
+            var center = TipCenter(zone, pixels);
+            if (!center.HasValue || Width < 90 || Height < 55) return;
+            string name = zone.Name ?? zone.Drawable ?? "互动";
+            if (zone.IsDrag() && name == "互动 " + zone.Drawable.Substring(9))
+                name = "拖动 " + zone.Drawable.Substring(9);
+            string label = name + " · " + GestureName(InteractionProfile.Capability(model, zone));
+            int dpi = PreviewTheme.Dpi(this);
+            if (tipText != label || bubbleWidth != Width || bubbleDpi != dpi)
+            {
+                tipText = label;
+                bubbleWidth = Width;
+                bubbleDpi = dpi;
+                int pad = 8 * dpi / 96;
+                using (var font = new Font("Microsoft YaHei UI", 13f*dpi/96f, FontStyle.Bold, GraphicsUnit.Pixel))
+                using (var probe = new Bitmap(1, 1))
+                using (var measure = Graphics.FromImage(probe))
+                using (var format = new StringFormat { Alignment=StringAlignment.Center, LineAlignment=StringAlignment.Center })
                 {
-                    Size text=TextRenderer.MeasureText(label,font);
-                    bubbleSize=new Size(Math.Min(Width,Math.Min(340,text.Width+pad*2)),text.Height+pad*2);
-                    using(var bmp=new Bitmap(bubbleSize.Width,bubbleSize.Height,System.Drawing.Imaging.PixelFormat.Format32bppPArgb))
+                    var text = measure.MeasureString(label, font, Width - 2*pad, format);
+                    bubbleSize = new Size(Math.Min(Width, (int)Math.Ceiling(text.Width)+2*pad), (int)Math.Ceiling(text.Height)+2*pad);
+                    using (var bmp = new Bitmap(bubbleSize.Width, bubbleSize.Height, System.Drawing.Imaging.PixelFormat.Format32bppPArgb))
                     {
-                        using(var graphics=Graphics.FromImage(bmp))
+                        using (var graphics = Graphics.FromImage(bmp))
                         {
-                            graphics.Clear(Color.FromArgb(225,15,39,70));
-                            using(var format=new StringFormat {Alignment=StringAlignment.Center,LineAlignment=StringAlignment.Center,Trimming=StringTrimming.EllipsisCharacter,FormatFlags=StringFormatFlags.NoWrap})
-                                graphics.DrawString(label,font,Brushes.White,new RectangleF(0,0,bmp.Width,bmp.Height),format);
+                            graphics.Clear(Color.FromArgb(237, 15, 39, 70));
+                            graphics.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+                            graphics.DrawString(label, font, Brushes.White, new RectangleF(0, 0, bmp.Width, bmp.Height), format);
                         }
-                        UploadOverlay(markers[2],bmp);
+                        UploadOverlay(markers[2], bmp);
                     }
                 }
             }
             int x=(int)(Width*.5f+offset.X+(center.Value.X-.5f)*model.Size.X*pixels);
             int y=(int)(Height*.5f+offset.Y+(center.Value.Y-.5f)*model.Size.Y*pixels);
-            int top=y-bubbleSize.Height-20;
+            var rule = Rule(zone);
+            int gap = (int)Math.Ceiling(MarkerRadius * (rule == null ? 1 : rule.ScaleY) + 5*dpi/96f);
+            int top=y-bubbleSize.Height-gap;
             DrawOverlay(markers[2],Math.Max(0,Math.Min(Width-bubbleSize.Width,x-bubbleSize.Width/2)),
-                Math.Max(0,Math.Min(Height-bubbleSize.Height,top<0?y+20:top)),bubbleSize);
+                Math.Max(0,Math.Min(Height-bubbleSize.Height,top<0?y+gap:top)),bubbleSize);
         }
 
         protected override void OnPaint(PaintEventArgs e)
@@ -1527,7 +1625,7 @@ namespace AzurLaneL2D
             base.OnResize(e);
             hoveredTip=null;
             ResetMotionSampling();
-            CenterView();
+            if (!GestureActive && !manualFraming && !Editing) CenterView();
             LayoutControls();
             Invalidate();
         }
@@ -1543,6 +1641,7 @@ namespace AzurLaneL2D
                 manualFraming = false;
                 offset = fittedOffset;
                 zoom = fittedZoom;
+                SyncCamera();
             }
             else CenterView();
             LayoutControls();
@@ -1562,6 +1661,7 @@ namespace AzurLaneL2D
                 zoom = savedZoom;
                 manualFraming = savedManual;
                 offset = savedOffset;
+                SyncCamera();
                 model.TouchFrame = savedFrame;
                 Invalidate();
             };
@@ -1576,7 +1676,7 @@ namespace AzurLaneL2D
             using (var bitmap = new Bitmap(size, size, format))
             {
                 using (var g = Graphics.FromImage(bitmap))
-                using (var fill = new SolidBrush(selected ? Color.FromArgb(108, 123, 77, 12) : Color.FromArgb(85, 15, 63, 96)))
+                using (var fill = new SolidBrush(selected ? Color.FromArgb(108, 123, 77, 12) : Color.FromArgb(203, 13, 53, 83)))
                 using (var rim = new Pen(selected ? Color.FromArgb(255, 255, 214, 113) : Color.FromArgb(218, 209, 244, 255), 3))
                 using (var star = new GraphicsPath())
                 using (var shade = new Pen(Color.FromArgb(100, 10, 31, 50), 3) { LineJoin = LineJoin.Round })
@@ -1589,16 +1689,45 @@ namespace AzurLaneL2D
                     star.AddBezier(32, 54, 29, 37, 27, 35, 12, 32);
                     star.AddBezier(12, 32, 27, 29, 29, 27, 32, 10);
                     star.CloseFigure();
-                    if(style>1)
+                    if (style == 1 || style == 5)
                     {
-                        rim.Color=style>=5 ? Color.FromArgb(255,255,205,107) : Color.FromArgb(255,104,228,253);
-                        int inset=style>=5 ? 9 : 6+style;
-                        if(style>=5) g.DrawPolygon(rim,new[]{new Point(32,inset),new Point(64-inset,32),new Point(32,64-inset),new Point(inset,32)});
-                        else g.DrawEllipse(rim,inset,inset,64-2*inset,64-2*inset);
-                        if(style==3 || style==6) { g.TranslateTransform(32,32); g.RotateTransform(45); g.TranslateTransform(-32,-32); }
+                        if (style == 5)
+                        {
+                            rim.Color = Color.FromArgb(255, 216, 95);
+                            rim.Width = 6;
+                            rim.StartCap = rim.EndCap = LineCap.Round;
+                            g.DrawArc(rim, 14, 14, 36, 36, -90, 285);
+                            g.FillEllipse(Brushes.White, 26, 26, 12, 12);
+                        }
+                        else
+                        {
+                            g.DrawPath(shade, star);
+                            g.FillPath(selected ? Brushes.LemonChiffon : Brushes.White, star);
+                        }
                     }
-                    g.DrawPath(shade, star);
-                    g.FillPath(selected ? Brushes.LemonChiffon : Brushes.White, star);
+                    else
+                    {
+                        rim.Width = 5;
+                        rim.LineJoin = LineJoin.Round;
+                        rim.StartCap = rim.EndCap = LineCap.Round;
+                        rim.Color = Color.FromArgb(124, 241, 255);
+                        g.TranslateTransform(32, 32);
+                        if (style == 3 || style == 6) g.RotateTransform(90);
+                        int directions = style == 4 ? 4 : 2;
+                        for (int i = 0; i < directions; i++)
+                        {
+                            g.DrawLines(rim, new[] { new Point(-9,-11), new Point(0,-20), new Point(9,-11) });
+                            if (style != 6) g.DrawLine(rim, 0, -18, 0, 0);
+                            g.RotateTransform(360f/directions);
+                        }
+                        if (style == 6)
+                        {
+                            g.ResetTransform();
+                            g.TranslateTransform(16, 16);
+                            g.ScaleTransform(.5f,.5f);
+                            g.FillPath(Brushes.White, star);
+                        }
+                    }
                 }
                 var bits = bitmap.LockBits(new Rectangle(0, 0, size, size), System.Drawing.Imaging.ImageLockMode.ReadOnly, format);
                 try { Marshal.Copy(bits.Scan0, data, 0, data.Length); }
@@ -1634,45 +1763,18 @@ namespace AzurLaneL2D
                 0.5f + (point.Y - Height * 0.5f - offset.Y) / (pixels * model.Size.Y));
         }
 
-        private static float DistanceSquared(PointF a, PointF b, SizeF canvas)
+        private InteractionProfile.Candidates CandidatesAt(PointF point)
         {
-            float dx = (a.X - b.X) * canvas.Width, dy = (a.Y - b.Y) * canvas.Height;
-            return dx * dx + dy * dy;
+            if (InTransition || Profile == null || Profile.DisableTouch) return new InteractionProfile.Candidates();
+            return Profile.HitCandidates(model, point, TimedTarget);
         }
 
         public TouchZone Hit(PointF point, bool drag)
         {
-            if (InTransition) return null;
-            float pixels = Math.Min(Width / model.Size.X, Height / model.Size.Y) * zoom;
-            var direct=TipHit(point,pixels,drag);
-            if(direct!=null) return direct;
-            var canvas = new SizeF(pixels * model.Size.X, pixels * model.Size.Y);
-            var selected = ShowZones ? (TimedTarget ?? SelectedZone) : null;
-            float radius = drag ? MarkerRadius : ClickRadius;
-            // Hiding the overlay must not collapse two separated targets back
-            // onto a shared mesh center. Keep the raw areas as a fallback.
-            if (markerPositions.Count != 0)
-            {
-                var marker = Profile.Hit(model, point, drag, selected, canvas, radius, markerPositions);
-                if (marker != null)
-                {
-                    if (ShowZones) return marker;
-                    // Without the overlay a user can also aim at the actual
-                    // artwork. Prefer the nearer target, respecting pixel rounding.
-                    PointF placed;
-                    if (!markerPositions.TryGetValue(marker, out placed)) return marker;
-                    float distance = DistanceSquared(point, placed, canvas);
-                    if (distance <= 1) return marker;
-                    var source = Profile.Hit(model, point, drag, selected, canvas, radius);
-                    if (source != null && source != marker &&
-                        DistanceSquared(point, source.Center(model).Value, canvas) < distance) return source;
-                    return marker;
-                }
-                // With visible markers only the displayed centers get extra room.
-                // Keep the old source fallback for coincident mesh bindings.
-                if (ShowZones) radius = MarkerRadius;
-            }
-            return Profile.Hit(model, point, drag, selected, canvas, radius);
+            var candidates = CandidatesAt(point);
+            // Legacy callers use Hit(false) to inspect a visible target, including
+            // movement-only controls. Actual presses always use both channels above.
+            return drag ? candidates.DragZone : candidates.ClickZone ?? candidates.DragZone;
         }
 
         protected override void WndProc(ref Message m)
@@ -1704,17 +1806,28 @@ namespace AzurLaneL2D
             tracking = !panning;
             moved = false;
             anchor = pressed = e.Location;
-            pressedZone = tracking && !Editing ? Hit(ModelPoint(pressed), false) : null;
+            consumedOnDown = suppressClick = false;
+            pressPixels = Math.Min(Width / model.Size.X, Height / model.Size.Y) * zoom;
+            pressPoint = ModelPoint(pressed);
+            var candidates = tracking && !Editing ? CandidatesAt(pressPoint) : new InteractionProfile.Candidates();
+            pressedZone = candidates.ClickZone;
+            dragZone = candidates.DragZone;
             HoldStep = 0;
             HoldClock.Reset();
             if (pressedZone != null) HoldClock.Start();
-            dragZone = tracking && !Editing ? Hit(ModelPoint(pressed), true) : null;
             if (tracking && !Editing && pressedZone == null && dragZone == null)
             {
                 tracking = false;
                 panning = true;
             }
             Capture = true;
+            var live = model as CubismModel;
+            if (pressedZone != null && PointerDownZone != null && live != null && live.Engine.OnPointerDown(pressedZone))
+            {
+                consumedOnDown = true;
+                HoldClock.Reset();
+                PointerDownZone(pressedZone);
+            }
         }
 
         protected override void OnMouseLeave(EventArgs e)
@@ -1733,7 +1846,8 @@ namespace AzurLaneL2D
                 if(ShowZones && ready && !Editing && !InTransition && Profile!=null && !Profile.DisableTouch && Width>0 && Height>0)
                 {
                     var point=ModelPoint(e.Location);
-                    tip=Hit(point,false) ?? Hit(point,true);
+                    var hits = CandidatesAt(point);
+                    tip = hits.ClickZone ?? hits.DragZone;
                     if(!TipVisible(tip)) tip=null;
                 }
                 if(hoveredTip!=tip) { hoveredTip=tip; Invalidate(); }
@@ -1744,9 +1858,7 @@ namespace AzurLaneL2D
                 if (!PastThreshold(e.Location) || HoldStep > 0) return;
                 if (!Editing)
                 {
-                    bool draggable = dragZone != null && (CanDragZone == null ?
-                        !string.IsNullOrEmpty(dragZone.Drag) : CanDragZone(dragZone));
-                    if (!draggable)
+                    if (dragZone == null)
                     {
                         HoldClock.Reset();
                         tracking = false;
@@ -1762,6 +1874,7 @@ namespace AzurLaneL2D
                 manualFraming = true;
                 offset.X += e.X - anchor.X;
                 offset.Y += e.Y - anchor.Y;
+                SyncCamera();
                 anchor = e.Location;
                 Invalidate();
                 return;
@@ -1770,13 +1883,21 @@ namespace AzurLaneL2D
             // Once a hold fires, keep capture until release, even with pointer drift.
             if (HoldStep > 0) return;
             moved = true;
-            PointF a = ModelPoint(pressed), b = ModelPoint(e.Location);
+            PointF a = pressPoint, b = GesturePoint(e.Location);
             if (Editing)
             {
                 outline = RectangleF.FromLTRB(Math.Min(a.X,b.X), Math.Min(a.Y,b.Y), Math.Max(a.X,b.X), Math.Max(a.Y,b.Y));
                 Invalidate();
             }
             else if (Dragged != null) Dragged(dragZone, a, b, false);
+        }
+
+        private PointF GesturePoint(Point point)
+        {
+            // The rule engine multiplies these deltas by Size * refPixels.
+            // Pin the denominator at press time, even during a DPI/size change.
+            return new PointF(pressPoint.X + (point.X-pressed.X)/(pressPixels*model.Size.X),
+                pressPoint.Y + (point.Y-pressed.Y)/(pressPixels*model.Size.Y));
         }
 
         internal bool PastThreshold(Point location)
@@ -1806,12 +1927,13 @@ namespace AzurLaneL2D
 
         internal void CancelPendingTap()
         {
-            if (!tracking || moved || Editing) return;
+            if (!tracking || moved || Editing || consumedOnDown) return;
             CancelGesture();
         }
 
         internal void CancelGesture()
         {
+            var interrupted = tracking && moved && !Editing ? dragZone : null;
             HoldStep = 0;
             HoldClock.Reset();
             tracking = panning = moved = false;
@@ -1819,6 +1941,7 @@ namespace AzurLaneL2D
             pressedZone = dragZone = null;
             outline = RectangleF.Empty;
             if (Capture) Capture = false;
+            if (interrupted != null && DragCancelled != null) DragCancelled(interrupted);
             Invalidate();
         }
 
@@ -1837,25 +1960,25 @@ namespace AzurLaneL2D
                 if (box.Width > 0.005f && box.Height > 0.005f && BoxDrawn != null) BoxDrawn(box);
             }
             else if (HoldStep > 0 && zone != null && HoldReleased != null) HoldReleased(zone);
-            else if (moved && Dragged != null) Dragged(drag, ModelPoint(pressed), ModelPoint(point), true);
+            else if (moved && Dragged != null) Dragged(drag, pressPoint, GesturePoint(point), true);
             // Keep the target selected on press. Only pointer movement counts
             // towards the drag threshold, not the animation beneath the pointer.
-            else if (HoldStep == 0 && !moved && Tapped != null && zone != null && !InTransition &&
+            else if (!consumedOnDown && !suppressClick && HoldStep == 0 && !moved && Tapped != null && zone != null && !InTransition &&
                 Profile != null && !Profile.DisableTouch && Profile.Zones.Contains(zone) &&
-                !PastThreshold(point) &&
-                zone.Center(model).HasValue)
+                !PastThreshold(point) && !zone.Inactive && !zone.Bounds(model).IsEmpty)
                 Tapped(zone);
         }
 
         protected override void OnMouseCaptureChanged(EventArgs e)
         {
             base.OnMouseCaptureChanged(e);
-            if (Capture) return;
-            try
-            {
-                if (tracking && (moved || HoldStep > 0) && !Editing && ready) FinishGesture(PointToClient(MousePosition));
-            }
-            finally { CancelGesture(); }
+            if (!Capture && GestureActive) CancelGesture();
+        }
+
+        protected override void OnLostFocus(EventArgs e)
+        {
+            if (GestureActive) CancelGesture();
+            base.OnLostFocus(e);
         }
 
         protected override void OnMouseWheel(MouseEventArgs e)
@@ -1870,6 +1993,7 @@ namespace AzurLaneL2D
             offset.X = offset.X * ratio + (e.X - Width * 0.5f) * (1 - ratio);
             offset.Y = offset.Y * ratio + (e.Y - Height * 0.5f) * (1 - ratio);
             zoom = next;
+            SyncCamera();
             Invalidate();
         }
 
@@ -1883,6 +2007,7 @@ namespace AzurLaneL2D
             offset.X *= ratio;
             offset.Y *= ratio;
             zoom = next;
+            SyncCamera();
             Invalidate();
         }
     }

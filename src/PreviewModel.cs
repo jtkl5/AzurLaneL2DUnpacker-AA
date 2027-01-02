@@ -26,6 +26,19 @@ namespace AzurLaneL2D
             return false;
         }
 
+        // A positive area distinguishes a precise miss from unavailable geometry.
+        internal virtual bool TryTouchContains(string drawable, PointF canvasPoint, out double area)
+        {
+            area = 0;
+            return false;
+        }
+
+        internal virtual bool TryTouchAnchor(string drawable, RectangleF viewRect, out PointF anchor)
+        {
+            anchor = PointF.Empty;
+            return false;
+        }
+
         public float Scale;
         public float Opacity = 1;
 
@@ -95,6 +108,10 @@ namespace AzurLaneL2D
             public float[] UV, Points;
             public IntPtr Positions;
             public float Alpha;
+            // Invalidated after every Cubism vertex update. Only touch meshes are measured.
+            internal bool HitMeasured;
+            internal RectangleF HitBounds;
+            internal double HitArea;
             public float Red = 1, Green = 1, Blue = 1;
         }
 

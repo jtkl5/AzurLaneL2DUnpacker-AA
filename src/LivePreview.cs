@@ -181,6 +181,8 @@ namespace AzurLaneL2D
     {
         internal bool StartImmersive = false;
         private LivePreviewForm active;
+        internal int FormIndex, FormCount;
+        private readonly string firstPath;
         private string currentPath;
         private string alternatePath;
         internal string PartnerPath = null;
@@ -193,7 +195,7 @@ namespace AzurLaneL2D
         public PlusPreviewForm(string path, string alternate)
         {
             AppBrand.ApplyWindowIcon(this);
-            currentPath = path;
+            firstPath = currentPath = path;
             alternatePath = alternate;
             BackColor = PreviewTheme.StageLight;
             StartPosition = FormStartPosition.CenterScreen;
@@ -217,29 +219,35 @@ namespace AzurLaneL2D
             initialViewStarted = true;
             originalPath=currentPath;
             originalAlternate=alternatePath;
-            OpenViewAsync(currentPath, alternatePath, false);
+            OpenViewAsync(currentPath, alternatePath, false, OpeningMode.InitialOpen);
         }
 
         private void SwitchView()
         {
-            if (Visible && IsHandleCreated) OpenViewAsync(alternatePath, currentPath);
-            else OpenView(alternatePath, currentPath);
+            if (switchCancel != null || UseWaitCursor) return;
+            if (Visible && IsHandleCreated) OpenViewAsync(alternatePath, currentPath, false, OpeningMode.FormSwitch);
+            else OpenView(alternatePath, currentPath, false, OpeningMode.FormSwitch);
         }
 
         private void SwitchForm()
         {
-            if(PartnerPath==null) return;
+            if(PartnerPath==null || switchCancel != null || UseWaitCursor) return;
             if(!partnerActive) { originalPath=currentPath; originalAlternate=alternatePath; }
             string path = partnerActive ? originalPath : PartnerPath;
             string alternate = partnerActive ? originalAlternate : null;
-            if (Visible && IsHandleCreated) OpenViewAsync(path, alternate, !partnerActive);
-            else OpenView(path, alternate, !partnerActive);
+            if (Visible && IsHandleCreated) OpenViewAsync(path, alternate, !partnerActive, OpeningMode.FormSwitch);
+            else OpenView(path, alternate, !partnerActive, OpeningMode.FormSwitch);
         }
 
-        private LivePreviewForm CreateView(string path, string alternate, bool partner)
+        private LivePreviewForm CreateView(string path, string alternate, bool partner, OpeningMode mode)
         {
             var next = new LivePreviewForm(path, alternate == null ? null : (Action)SwitchView)
             {
+                Opening = mode,
+                FormCount = alternate != null || PartnerPath != null ? 2 : 0,
+                FormIndex = alternate == null && PartnerPath == null ? 0 :
+                    partner || alternate != null && !string.Equals(path, firstPath, StringComparison.OrdinalIgnoreCase) ? 2 : 1,
+                AlternateName = alternate == null ? null : Path.GetFileNameWithoutExtension(alternate).Replace(".model3", ""),
                 StartImmersive = active == null && StartImmersive,
                 TopLevel = false, FormBorderStyle = FormBorderStyle.None, MinimumSize = Size.Empty,
                 Dock = DockStyle.Fill
@@ -249,6 +257,7 @@ namespace AzurLaneL2D
                 next.ChangeForm = SwitchForm;
                 next.PartnerName = Path.GetFileNameWithoutExtension(partner ? originalPath : PartnerPath).Replace(".model3", "");
             }
+            next.SetSwitchEnabled(false);
             return next;
         }
 
@@ -256,6 +265,9 @@ namespace AzurLaneL2D
         {
             if (active != null) active.Dispose();
             active = next;
+            FormIndex = next.FormIndex;
+            FormCount = next.FormCount;
+            next.SetSwitchEnabled(true);
             currentPath = path;
             alternatePath = alternate;
             partnerActive = partner;
@@ -264,14 +276,14 @@ namespace AzurLaneL2D
             active.Focus();
         }
 
-        private void OpenView(string path, string alternate,bool partner=false)
+        private void OpenView(string path, string alternate, bool partner, OpeningMode mode)
         {
             UseWaitCursor = true;
             LivePreviewForm next = null;
             try
             {
                 // Keep the current view available until the replacement has loaded its textures.
-                next = CreateView(path, alternate, partner);
+                next = CreateView(path, alternate, partner, mode);
                 Controls.Add(next);
                 next.LoadModel();
                 next.Show();
@@ -296,16 +308,17 @@ namespace AzurLaneL2D
             switchCancel = null;
         }
 
-        private async void OpenViewAsync(string path, string alternate, bool partner = false)
+        private async void OpenViewAsync(string path, string alternate, bool partner, OpeningMode mode)
         {
             int version = ++switchVersion;
             CancelSwitch();
+            if (active != null) active.SetSwitchEnabled(false);
             switchCancel = new CancellationTokenSource();
             CancellationToken token = switchCancel.Token;
             LivePreviewForm next = null;
             try
             {
-                next = CreateView(path, alternate, partner);
+                next = CreateView(path, alternate, partner, mode);
                 next.DeferShownLoad = true;
                 Controls.Add(next);
                 next.Show();
@@ -333,7 +346,7 @@ namespace AzurLaneL2D
                 if (version != switchVersion || IsDisposed || Disposing) return;
                 if (switchCover != null) { switchCover.Dispose(); switchCover = null; }
                 if (active != null && active.IsDisposed) active = null;
-                if (active != null) { active.BringToFront(); active.Focus(); }
+                if (active != null) { active.SetSwitchEnabled(true); active.BringToFront(); active.Focus(); }
                 if (ex is OperationCanceledException || token.IsCancellationRequested) return;
                 MessageBox.Show(this, ex.Message, "切换预览失败", MessageBoxButtons.OK, MessageBoxIcon.Error);
                 if (active == null) Close();
@@ -361,8 +374,17 @@ namespace AzurLaneL2D
         }
     }
 
+    internal enum OpeningMode { InitialOpen, ManualReplay, FormSwitch }
+
     internal sealed partial class LivePreviewForm : Form
     {
+        internal OpeningMode Opening = OpeningMode.InitialOpen;
+        internal string OpeningClip(OpeningMode mode)
+        {
+            return mode == OpeningMode.FormSwitch ?
+                InteractionProfile.Find(model, "change_in", "login", "idle") :
+                InteractionProfile.Find(model, "login", "change_in");
+        }
         internal static void SizeForDesktop(Form form)
         {
             var area = Screen.PrimaryScreen.WorkingArea;
@@ -388,7 +410,16 @@ namespace AzurLaneL2D
         private readonly Stopwatch clock = new Stopwatch();
         private readonly string modelPath;
         internal Action ChangeForm;
-        internal string PartnerName;
+        internal string PartnerName, AlternateName;
+        internal int FormIndex, FormCount;
+        private PreviewButton change;
+        private string FormLabel { get { return FormIndex == 1 ? "形态一" : "形态二"; } }
+        private string TargetLabel { get { return FormIndex == 1 ? "形态二" : "形态一"; } }
+        internal void SetSwitchEnabled(bool enabled)
+        {
+            formButton.Enabled = enabled;
+            if (change != null) change.Enabled = enabled;
+        }
         private readonly PreviewButton formButton = new PreviewButton("switch", "切换形态", false) { AccentTint = true, Visible = false };
         private readonly VoicePlayer audio = new VoicePlayer();
         private VoiceLibrary voices;
@@ -471,8 +502,8 @@ namespace AzurLaneL2D
         private float lastFrame;
         private double controlTime;
         private bool programmatic, once, draggingModel, manualPreview;
-        private readonly InteractionSequence clickSequence = new InteractionSequence();
-        private readonly InteractionEvents interactionEvents = new InteractionEvents();
+        private InteractionSequence clickSequence = new InteractionSequence();
+        private InteractionEvents interactionEvents = new InteractionEvents();
         private readonly Random random = new Random();
         private DateTime nextAuto;
         private bool interacted;
@@ -572,7 +603,6 @@ namespace AzurLaneL2D
             };
             bar.Controls.AddRange(new Control[] { badge, previewTitle, toggles, options, qualityButton,
                 bgToggle, formButton, background, immerse });
-            PreviewButton change = null;
             if (switchView != null)
             {
                 change = new PreviewButton("switch", spine ? "Live2D" : "Spine", false);
@@ -589,7 +619,7 @@ namespace AzurLaneL2D
             tips.SetToolTip(restart, "从头重播");
             entryButton.Click += delegate {
                 if (model == null) return;
-                string login = InteractionProfile.Find(model, "login");
+                string login = OpeningClip(OpeningMode.ManualReplay);
                 if (login.Length > 0) ReplayGreeting(login);
             };
             position.AccessibleName = "动作播放进度";
@@ -710,14 +740,15 @@ namespace AzurLaneL2D
                 placeRight(background, Px(34));
                 if (ChangeForm != null)
                 {
-                    formButton.Text = wide ? "切换形态" : "形态";
+                    formButton.Text = (wide ? "切至" : "") + TargetLabel;
                     formButton.IconOnly = false;
                     formButton.Icon = "switch";
                     placeRight(formButton, buttonWidth(formButton, wide ? 92 : 62, 36));
                 }
                 if (change != null)
                 {
-                    placeRight(change, buttonWidth(change, compact ? 62 : 80, 34));
+                    change.Text = (wide ? "切至" : "") + TargetLabel;
+                    placeRight(change, buttonWidth(change, compact ? 62 : 80, 36));
                 }
                 placeRight(bgToggle, Px(34));
                 qualityButton.IconOnly = compact || (tight && change != null && ChangeForm != null);
@@ -738,7 +769,8 @@ namespace AzurLaneL2D
                 }
                 int tray = 4 * cell + 5 * inner;
                 // Large fonts can consume the whole title area. Give the tray its own row if needed.
-                bool wrap = right - tray - gap < pad;
+                int titleReserve = FormCount == 2 ? Px(68) : 0;
+                bool wrap = right - tray - gap < pad + titleReserve;
                 layout.RowStyles[0].Height = topHeight + (wrap ? Px(44) : 0);
                 int tx = wrap ? (w - tray) / 2 : Math.Min(right - tray - gap, (w - tray) / 2);
                 toggles.SetBounds(tx, wrap ? topHeight : Px(8), tray, Px(38));
@@ -747,7 +779,7 @@ namespace AzurLaneL2D
                 badge.SetBounds(pad, y, TextRenderer.MeasureText(badgeText, badge.Font, Size.Empty,
                     TextFormatFlags.NoPadding).Width + Px(2), h);
                 int titleEnd = wrap ? right : tx - gap;
-                bool showBadge = badge.Right <= titleEnd;
+                bool showBadge = badge.Right + titleReserve <= titleEnd;
                 badge.Visible = showBadge;
                 int left = showBadge ? badge.Right + gap : pad;
                 previewTitle.Visible = titleEnd > left + Px(12);
@@ -827,14 +859,21 @@ namespace AzurLaneL2D
             surface.UserInput += NoteUserInput;
             surface.Tapped += Tap;
             surface.HoldReleased += ReleaseHold;
-            surface.CanDragZone = delegate(TouchZone zone) {
-                if (zone == null) return false;
-                if (!string.IsNullOrEmpty(zone.Drag) || interactionEvents.Movement(zone) != null) return true;
-                if (profile == null) return false;
-                var toggle = profile.SwitchFor(zone, model as CubismModel);
-                return (toggle != null && toggle.DragAxis != 0) ||
-                    (profile.States != null && profile.States.Drags != null && zone.Drawable != null &&
-                     profile.States.Drags.ContainsKey(zone.Drawable));
+            surface.PointerDownZone = delegate(TouchZone zone) {
+                var live = (CubismModel)model;
+                live.Engine.DispatchingDown = true;
+                try { ApplyZone(zone, false); }
+                finally { live.Engine.DispatchingDown = false; }
+            };
+            Deactivate += delegate { if (surface.GestureActive) surface.CancelGesture(); };
+            surface.DragCancelled += delegate(TouchZone zone) {
+                var live = model as CubismModel;
+                if (live != null)
+                {
+                    live.Engine.CancelDrag(zone);
+                    live.CancelParameterDrag();
+                }
+                if (draggingModel) { draggingModel = false; Play(true); }
             };
             surface.Dragged += DragMotion;
             KeyDown += delegate(object sender, KeyEventArgs e)
@@ -850,6 +889,18 @@ namespace AzurLaneL2D
         private void FitPreviewTitle()
         {
             string title = fullTitle;
+            if (FormCount == 2 && title != null)
+            {
+                string suffix = " · " + FormLabel;
+                string prefix = title.EndsWith(suffix, StringComparison.Ordinal) ? title.Substring(0,title.Length-suffix.Length) : title;
+                while (prefix.Length > 0 && TextRenderer.MeasureText(title, previewTitle.Font).Width > previewTitle.Width)
+                {
+                    prefix = prefix.Substring(0, prefix.Length-1);
+                    title = prefix.Length == 0 ? FormLabel : prefix.TrimEnd() + "…" + suffix;
+                }
+                previewTitle.Text = title;
+                return;
+            }
             if (TextRenderer.MeasureText(title, previewTitle.Font).Width > previewTitle.Width)
             {
                 int separator = title.IndexOfAny(new[] { '·', '/' });
@@ -870,9 +921,15 @@ namespace AzurLaneL2D
             var entry = live == null ? null : LiveCatalog.Get(live.Key);
             if (string.IsNullOrEmpty(title) && entry != null) title = entry.Title;
             if (string.IsNullOrEmpty(title)) title = id;
-            string displayTitle = System.Text.RegularExpressions.Regex.Replace(title, @"\[\d+\]$", "").Trim();
-            displayTitle = System.Text.RegularExpressions.Regex.Replace(displayTitle, @"\.皮肤\d+\s+(?=\S)", "  /  ");
-            fullTitle = displayTitle.Length == 0 ? title : displayTitle;
+            fullTitle = NameMapping.CleanDisplayName(title);
+            if (FormCount == 2)
+            {
+                fullTitle += " · " + FormLabel;
+                Text = fullTitle;
+                string hint = "当前：" + FormLabel + "（" + id + "）· 点击切换至" + TargetLabel + "（";
+                if (change != null) tips.SetToolTip(change, hint + AlternateName + "）");
+                if (ChangeForm != null) tips.SetToolTip(formButton, hint + PartnerName + "）");
+            }
             surface.HarborShipName = fullTitle.Split(new[] { "  /  ", " · " }, StringSplitOptions.None)[0].Trim();
             FitPreviewTitle();
             tips.SetToolTip(previewTitle, title + "\n模型：" + id);
@@ -995,7 +1052,7 @@ namespace AzurLaneL2D
         {
             bool idle = CubismModel.IsIdle(label);
             if (idle && !once) return;
-            string destination = profile.ConfiguredIdle(live, label);
+            string destination = live.Engine.Destination(label) ?? profile.ConfiguredIdle(live, label);
             if (destination == null && !idle && label.StartsWith("touch_idle", StringComparison.OrdinalIgnoreCase))
             {
                 // Let the background pose index build while the motion plays.
@@ -1056,6 +1113,7 @@ namespace AzurLaneL2D
                     if (clip != null) live.ResetForAction(clip.Label, profile == null ? null : profile.States);
                 }
                 duration = model.SelectClip(clip);
+                if (live != null && clip != null) live.Engine.Enter(clip.Label);
                 if (live != null && profile != null && clip != null && duration > 0)
                 {
                     clickSequence.Ensure(live, profile);
@@ -1099,8 +1157,7 @@ namespace AzurLaneL2D
                 }
                 if (live != null && profile != null)
                 {
-                    float blend = Math.Min(once ? .18f : .24f, duration * .35f);
-                    live.BeginBlend(blend * motionRate, startAt * motionRate);
+                    live.CrossFade(startAt * motionRate);
                 }
                 duration /= motionRate;
                 waitingForPose = !actionPlaying && live != null && live.IsBlending;
@@ -1185,7 +1242,19 @@ namespace AzurLaneL2D
             double elapsed = clock.Elapsed.TotalSeconds;
             var live = model as CubismModel;
             interactionEvents.Advance((float)Math.Max(0, elapsed - controlTime));
-            if (live != null) live.AdvanceControls((float)Math.Max(0, elapsed - controlTime));
+            if (live != null)
+            {
+                float dt = (float)Math.Max(0, elapsed - controlTime);
+                live.AdvanceEffect(dt);
+                live.AdvanceControls(dt);
+                string queued = live.Engine.TakeAction();
+                if (queued != null && InteractionProfile.Find(live, queued).Length > 0)
+                {
+                    surface.CancelGesture();
+                    StartClip(queued, null, !CubismModel.IsIdle(queued));
+                    return;
+                }
+            }
             controlTime = elapsed;
             double time = timeOffset + elapsed;
             interactionEvents.CheckClip(time / duration);
@@ -1241,6 +1310,7 @@ namespace AzurLaneL2D
                 bool continueVoice = audio.Cue != null && speechTime < audio.EndTime;
                 float startAt = destination == currentIdle ? resumeAt : 0;
                 continuingHold = surface.HoldStep > 0;
+                if (live != null) live.SampleAtEnd();
                 try { SwitchClip(destination, null, false, continueVoice ? speechTime : 0, startAt); }
                 finally { continuingHold = false; }
                 if (spine && destination != model.Clips[0].Label)
@@ -1267,8 +1337,6 @@ namespace AzurLaneL2D
             SyncVoice(true, false);
             if (WindowState == FormWindowState.Minimized) return;
             float frame = (float)(time % duration);
-            if (live != null && !once && frame < lastFrame)
-                live.BeginBlend(Math.Min(.12f, duration * .2f));
             DrawTime(frame);
         }
 
@@ -1359,7 +1427,7 @@ namespace AzurLaneL2D
             currentIdle = model.Clips.Count > 0 ? model.Clips[0].Label : "";
             var live = model as CubismModel;
             if (profile != null) profile.ResetChoices();
-            if (live != null) live.ClearSwitches();
+            if (live != null) { live.ClearSwitches(); live.Engine.Reset(); }
             clickSequence.Ensure(live, profile, true);
             interactionEvents.Ensure(live, profile, true);
         }
@@ -1659,10 +1727,10 @@ namespace AzurLaneL2D
             PreviewTheme.SmoothFadeMenu(menu);
             menu.Closed+=delegate { if(IsHandleCreated) BeginInvoke((Action)delegate {menu.Dispose();}); };
             menu.Items.Add("重播入场",null,delegate {
-                string login=InteractionProfile.Find(model,"login");
+                string login=OpeningClip(OpeningMode.ManualReplay);
                 if(login.Length>0) ReplayGreeting(login);
                 else ShowNotice("当前模型没有入场动作。");
-            }).Enabled=InteractionProfile.Find(model,"login").Length>0;
+            }).Enabled=OpeningClip(OpeningMode.ManualReplay).Length>0;
 
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add("加载原版背景",null,delegate { OriginalBackground(); });
@@ -1785,8 +1853,8 @@ namespace AzurLaneL2D
             if(greetingChecked) return;
             greetingChecked=true;
             if (interacted || !playing || BusyWithInput || once) return;
-            string login = InteractionProfile.Find(model, "login");
-            if (login.Length > 0) StartClip(login, null, true);
+            string login = OpeningClip(Opening);
+            if (login.Length > 0 && !CubismModel.IsIdle(login)) StartClip(login, null, true);
         }
 
         private void Tap(TouchZone zone)
@@ -1909,7 +1977,7 @@ namespace AzurLaneL2D
             var hold = interactionEvents.Hold(zone);
             if (hold != null && hold.ReleaseAction != null) return;
             if (!draggingInput && !interactionEvents.CanTrigger(zone)) return;
-            if (interactionEvents.Movement(zone) != null)
+            if (!zone.ManualClick && interactionEvents.Movement(zone) != null)
             {
                 ShowNotice(zone.Name + " · 请来回拖动");
                 return;
@@ -1945,6 +2013,19 @@ namespace AzurLaneL2D
                 ShowNotice(interactionNotice);
                 return;
             }
+            string automatic;
+            if (live != null && live.Engine.Select(zone, out automatic))
+            {
+                if (!live.Engine.AppliedClick) return;
+                if (!playing) Play(true);
+                if (!string.IsNullOrEmpty(automatic) && (interactionEvents.Allows(automatic) ||
+                    live != null && live.Engine.ReturnsHome(zone) && string.Equals(automatic, "idle", StringComparison.OrdinalIgnoreCase)))
+                    StartClip(automatic, zone.Cue, !CubismModel.IsIdle(automatic));
+                else DrawTime(lastFrame);
+                interactionEvents.Applied(zone);
+                return;
+            }
+            if (zone.ManualClick && string.IsNullOrEmpty(zone.Click) && string.IsNullOrEmpty(zone.Cue)) return;
             var toggle = profile.SwitchFor(zone, live);
             if (toggle != null && live != null && live.ToggleParameter(toggle))
             {
@@ -1983,8 +2064,6 @@ namespace AzurLaneL2D
             }
             string action = profile.ResolveClick(model, zone);
             if (string.IsNullOrEmpty(action) && string.IsNullOrEmpty(zone.Cue)) action = zone.Drag;
-            if (zone.IsDrag() && action == "idle" && !string.IsNullOrEmpty(zone.Drag) && string.IsNullOrEmpty(cue))
-                action = zone.Drag;
             if (string.IsNullOrEmpty(action) ||
                 (string.Equals(action, clips.Text, StringComparison.OrdinalIgnoreCase) && IsWaitingClip(action)))
             {
@@ -1993,7 +2072,8 @@ namespace AzurLaneL2D
                 TouchWithoutMotion(zone, cue);
                 return;
             }
-            if (!zone.ManualClick && !zone.ManualDrag && !interactionEvents.Allows(action))
+            if (!zone.ManualClick && !zone.ManualDrag && !interactionEvents.Allows(action) &&
+                !(live != null && live.Engine.ReturnsHome(zone) && string.Equals(action, "idle", StringComparison.OrdinalIgnoreCase)))
             {
                 ShowNotice("当前状态下无法触发，请先复原互动开关");
                 return;
@@ -2015,10 +2095,12 @@ namespace AzurLaneL2D
                 return;
             }
             if (!draggingModel && !CanStartGesture(pressed)) return;
+            var source = model as CubismModel;
+            if (source != null && !source.IsLegacy && !L2dRuleEngine.CanDrag(source.Engine.GetCapability(pressed))) return;
             var hold = interactionEvents.Hold(pressed);
-            if (!draggingModel && hold != null && hold.ReleaseAction != null) return;
-            if (!draggingModel && interactionEvents.BoardCell(pressed) >= 0) return;
-            if (!draggingModel && interactionEvents.IsConditional(pressed))
+            if (!draggingModel && hold != null && hold.ReleaseAction != null && !pressed.ManualDrag) return;
+            if (!draggingModel && interactionEvents.BoardCell(pressed) >= 0 && !pressed.ManualDrag) return;
+            if (!draggingModel && (pressed == null || !pressed.ManualDrag) && interactionEvents.IsConditional(pressed))
             {
                 if (finished) ApplyZone(pressed, false);
                 return;
@@ -2043,8 +2125,19 @@ namespace AzurLaneL2D
             }
             if (!draggingModel)
             {
+                // ModelPoint already removed the live zoom, viewport and translation.
+                if (source != null)
+                {
+                    float scale = Math.Min(1920f / source.Size.X, 1080f / source.Size.Y);
+                    if (source.Engine.Drag(pressed, dx * source.Size.X * scale, -dy * source.Size.Y * scale, finished))
+                    {
+                        DrawTime(lastFrame);
+                        if (!playing) Play(true);
+                        return;
+                    }
+                }
                 var zone = pressed;
-                var toggle = profile.SwitchFor(zone, model as CubismModel);
+                var toggle = profile.DragSwitch(zone, source);
                 if (toggle != null && profile.States != null && profile.States.Drags != null &&
                     zone.Drawable != null && profile.States.Drags.ContainsKey(zone.Drawable) &&
                     !string.IsNullOrEmpty(zone.Drag)) toggle = null;
@@ -2068,15 +2161,7 @@ namespace AzurLaneL2D
                 if (spine && zone != null) drag = InteractionProfile.ResolveSpineDrag(model, zone, dx, dy);
                 string directional = profile.DirectionalDrag(model as CubismModel, zone, dx, dy);
                 if (directional != null) drag = directional;
-                if (directional == null && profile.UseClickForDrag(model as CubismModel, zone))
-                {
-                    if (profile.FocusIdle(model, zone) != null)
-                    {
-                        if (finished) ApplyZone(zone, true);
-                        return;
-                    }
-                    drag = zone.Click;
-                }
+                if (source != null && string.IsNullOrEmpty(drag)) return;
                 if (string.IsNullOrEmpty(drag))
                 {
                     if (zone != null && !string.IsNullOrEmpty(zone.Click))
@@ -2094,7 +2179,7 @@ namespace AzurLaneL2D
                     int direction = Math.Abs(dx) > Math.Abs(dy) ? (dx > 0 ? 0 : 1) : (dy > 0 ? 2 : 3);
                     drag = choices[direction % choices.Count].Label;
                 }
-                if (zone != null && !zone.ManualClick && !zone.ManualDrag && !interactionEvents.Allows(drag)) return;
+                if (zone != null && !zone.ManualDrag && !interactionEvents.Allows(drag)) return;
                 if (InteractionProfile.Find(model, drag).Length == 0 ||
                     (string.Equals(drag, clips.Text, StringComparison.OrdinalIgnoreCase) && IsWaitingClip(drag)))
                 {
@@ -2125,18 +2210,6 @@ namespace AzurLaneL2D
         }
 
         private DateTime linkedRevision;
-        private void LinkAgain()
-        {
-            var live=model as CubismModel;
-            if (live==null || profile==null) return;
-            var fresh=InteractionProfile.Defaults(live,modelPath);
-            profile.Reconcile(fresh,live);
-            clickSequence.Ensure(live, profile, true);
-            interactionEvents.Ensure(live, profile, true);
-            linkedRevision=LiveCatalog.Revision;
-            BindProfile();
-        }
-
         private InteractionProfile ReadProfile(PreviewModel model)
         {
             var defaults = InteractionProfile.Defaults(model, modelPath);
@@ -2156,7 +2229,7 @@ namespace AzurLaneL2D
         {
             string id = spine ? SkinScanner.SpineName(modelPath) : Path.GetFileNameWithoutExtension(Path.GetFileNameWithoutExtension(modelPath));
             string key = id.EndsWith("_hx", StringComparison.OrdinalIgnoreCase) ? id.Substring(0, id.Length - 3) : id;
-            return SkinPairs.Title(key) ?? id;
+            return NameMapping.CleanDisplayName(SkinPairs.Title(key) ?? id);
         }
 
         private PreviewModel OpenModelSource()
@@ -2317,8 +2390,14 @@ namespace AzurLaneL2D
 
         private void InitializePreview(PreparedModel prepared)
         {
+            var cubism = model as CubismModel;
+            if (cubism != null)
+            {
+                interactionEvents = cubism.Engine.Events;
+                clickSequence = cubism.Engine.Sequence;
+            }
             surface.Initialize(model);
-            entryButton.Enabled = InteractionProfile.Find(model, "login").Length > 0;
+            entryButton.Enabled = OpeningClip(OpeningMode.ManualReplay).Length > 0;
             UpdatePreviewTitle();
             foreach (var clip in model.Clips) clips.Items.Add(clip);
             clips.Enabled = clips.Items.Count > 0;
@@ -2341,8 +2420,14 @@ namespace AzurLaneL2D
             interactionEvents.Ensure(loaded, profile, true);
             if (loaded != null)
             {
-                var entry=LiveCatalog.Get(loaded.Key);
-                if(entry!=null) surface.Tips=SkinTags.ReadTips(AppConfig.Load().GalleryData,entry.SkinId);
+                var entry = loaded.RuleEntry;
+                if (entry != null && entry.Tips != null)
+                    surface.Tips = SkinTags.CompiledTips(entry.Tips);
+                else
+                {
+                    var metadata = LiveCatalog.Get(loaded.Key);
+                    if (metadata != null) surface.Tips = SkinTags.ReadTips(AppConfig.Load().GalleryData, metadata.SkinId);
+                }
             }
             if (loaded != null && loaded.MissingMotions.Count > 0)
             {
@@ -2358,13 +2443,18 @@ namespace AzurLaneL2D
             startupCompleted = true;
             if (ChangeForm != null)
             {
-                tips.SetToolTip(formButton, "切换到 " + PartnerName);
                 responsive();
                 formButton.Visible = true;
             }
             if (StartImmersive) SetImmersive(true);
             if (!spine) WatchConfig();
             if (spine && SkinScanner.SpineName(modelPath).StartsWith("cg_",StringComparison.OrdinalIgnoreCase)) return;
+            if (Opening == OpeningMode.FormSwitch)
+            {
+                PlayGreeting();
+                interactionNotice = "已切换至" + FormLabel + (once ? " · 正在播放入场动画，可从左下角动作列表切至待机，或点击「入场」重播" : "");
+                ShowNotice(interactionNotice);
+            }
             if (!profile.Muted) { FetchAudio(null, false); WaitForGreeting(); }
             else PlayGreeting();
         }
@@ -2398,9 +2488,9 @@ namespace AzurLaneL2D
             {
                 await System.Threading.Tasks.Task.Delay(3000);
                 if (IsDisposed || Disposing) return;
-                if (linkedRevision==LiveCatalog.Revision || BusyWithInput || once) continue;
-                try { LinkAgain(); ShowNotice("已关联更新后的 Live2D 配置"); }
-                catch (Exception ex) { ShowNotice(ex.Message); return; }
+                if (linkedRevision == LiveCatalog.Revision) continue;
+                ShowNotice("互动配置已更新，重新打开预览后生效。");
+                return;
             }
         }
 
