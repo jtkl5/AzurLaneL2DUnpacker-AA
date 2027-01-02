@@ -968,6 +968,17 @@ namespace AzurLaneL2D
             float pixels = model.IsolatedFigure
                 ? Math.Min(Width / scene.Width, Height / scene.Height) * (model is CubismModel ? .88f : .96f)
                 : Math.Max(Width / scene.Width, Height / scene.Height) * 1.025f;
+            // Rotated backgrounds may look like a cutout to the alpha probe.
+            // Frame the foreground only when the whole character is tiny.
+            RectangleF torso, face;
+            if (model is LayeredPainting && model.IsolatedFigure &&
+                model.TryTouchBounds("TouchBody", out torso) && model.TryTouchBounds("TouchHead", out face))
+            {
+                var actor = RectangleF.Union(torso, face);
+                float span = Math.Max(actor.Width * model.Size.X, actor.Height * model.Size.Y);
+                if (span > 0 && span * pixels < Height * .32f)
+                    pixels = Math.Min(pixels * 3f, Height * .45f / span);
+            }
             scale = pixels / Math.Min(Width / model.Size.X, Height / model.Size.Y);
             shift = new PointF((model.Size.X * .5f - scene.X - scene.Width * .5f) * pixels,
                 (model.Size.Y * .5f - scene.Y - scene.Height * .5f) * pixels);
@@ -1021,6 +1032,7 @@ namespace AzurLaneL2D
                 manualFraming || Editing || GestureActive) return;
             var live = model as CubismModel;
             string pose = live == null ? null : live.SelectedLabel;
+            if (model.SpineEngine != null) pose = model.SpineEngine.CurrentIdle;
             if (live != null && (string.IsNullOrEmpty(pose) || !CubismModel.IsIdle(pose))) return;
             if (fittedSize == ClientSize && fittedPose == pose) return;
             float left = float.MaxValue, right = float.MinValue, top = left, bottom = right;

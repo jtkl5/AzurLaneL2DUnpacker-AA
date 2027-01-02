@@ -150,7 +150,7 @@ namespace AzurLaneL2D
 
             var heading = new Label { Text = "中文名称、Live2D 互动与语音", Font = UiTheme.F(12F, FontStyle.Bold) };
             var gap = new Padding(0, 0, 0, Px(8));
-            var source = new Label { Text = "运行 scripts\\fetch-data.ps1，从 GitHub 下载 7 张公开国服 Lua 表。\r\n" +
+            var source = new Label { Text = "运行 scripts\\fetch-data.ps1，从 GitHub 下载 8 张公开国服 Lua 表。\r\n" +
                 "来源：raw.githubusercontent.com/AzurLaneTools/AzurLaneLuaScripts\r\n" +
                 @"程序将在 data\ 下生成缺失的 JSON 文件，保留已有数据。" };
             foreach (Label label in new[] { heading, summary, source, status })

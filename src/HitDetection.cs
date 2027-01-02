@@ -175,7 +175,7 @@ namespace AzurLaneL2D
             if (index < 0)
             {
                 var local = new PointF(point.X-zone.OffsetX, point.Y-zone.OffsetY);
-                if (model.TryTouchContains(zone.Drawable, local, out area)) return true;
+                if (!zone.UsesSpineMeta && model.TryTouchContains(zone.Drawable, local, out area)) return true;
                 if (area > 0) return false;
                 area = bounds.Width * bounds.Height;
                 return bounds.Contains(point);
@@ -291,13 +291,13 @@ namespace AzurLaneL2D
             {
                 var local = viewRect;
                 local.Offset(-zone.OffsetX, -zone.OffsetY);
-                if (model.TryTouchAnchor(zone.Drawable, local, out anchor))
+                if (!zone.UsesSpineMeta && model.TryTouchAnchor(zone.Drawable, local, out anchor))
                 {
                     anchor = new PointF(anchor.X + zone.OffsetX, anchor.Y + zone.OffsetY);
                     return true;
                 }
                 RectangleF precise;
-                if (model.TryTouchBounds(zone.Drawable, out precise)) return false;
+                if (!zone.UsesSpineMeta && model.TryTouchBounds(zone.Drawable, out precise)) return false;
                 var part = RectangleF.Intersect(box, viewRect);
                 anchor = new PointF(part.Left + part.Width/2, part.Top + part.Height/2);
                 return true;

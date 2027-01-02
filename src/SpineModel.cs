@@ -100,7 +100,90 @@ namespace AzurLaneL2D
 
     internal abstract class SpineTouchModel : PreviewModel
     {
-        internal enum TouchPart { None, Head, Torso, Chest, Arm }
+        protected void CheckIdleFrame()
+        {
+            if (Clips.Count == 0) return;
+            SelectClip(Clips[0]);
+            Apply(0);
+            float left = float.PositiveInfinity, bottom = float.PositiveInfinity;
+            float right = float.NegativeInfinity, top = float.NegativeInfinity;
+            foreach (var mesh in Meshes)
+                if (mesh.Alpha > .01f && mesh.Flags == 0 && mesh.Indices != null && mesh.Indices.Length > 0)
+                    IncludeMesh(mesh, ref left, ref bottom, ref right, ref top);
+            if (!(right > left && top > bottom)) return;
+            var frame = new RectangleF(-Origin.X, Origin.Y - Size.Y, Size.X, Size.Y);
+            var anim = RectangleF.FromLTRB(left, bottom, right, top);
+            var overlap = RectangleF.Intersect(frame, anim);
+            RectangleF figure = RectangleF.Empty;
+            foreach (var id in new[] { "TouchHead", "TouchBody", "TouchSpecial" })
+            {
+                var region = Resolve(id);
+                if (region.Area > 0) figure = figure.IsEmpty ? region.Box : RectangleF.Union(figure, region.Box);
+            }
+            if (overlap.Width * overlap.Height >= .35f * anim.Width * anim.Height &&
+                (figure.IsEmpty || frame.Contains(figure.Left + figure.Width / 2, figure.Top + figure.Height / 2))) return;
+            Size = new PointF(right - left, top - bottom);
+            Origin = new PointF(-left, top);
+        }
+
+        private static void IncludeMesh(Mesh mesh, ref float left, ref float bottom, ref float right, ref float top)
+        {
+            for (int i = 0; i < mesh.Points.Length; i += 2)
+            {
+                left = Math.Min(left, mesh.Points[i]);
+                right = Math.Max(right, mesh.Points[i]);
+                bottom = Math.Min(bottom, mesh.Points[i + 1]);
+                top = Math.Max(top, mesh.Points[i + 1]);
+            }
+        }
+
+        internal string Key { get; private set; }
+        internal SpineRuleEngine Engine { get; private set; }
+        internal override SpineRuleEngine SpineEngine { get { return Engine; } }
+        protected string activeSkinName = "default";
+        internal override string ActiveSkinName { get { return activeSkinName; } }
+        private readonly Dictionary<string, SpineHotspotMeta> hotspots =
+            new Dictionary<string, SpineHotspotMeta>(StringComparer.OrdinalIgnoreCase);
+
+        protected static string ModelKey(string path, bool layered)
+        {
+            string stem = SkinScanner.SpineName(path);
+            if (layered) stem = Regex.Replace(stem, @"(?:B2|B|M|T)$", "", RegexOptions.IgnoreCase);
+            return Regex.Replace(stem.ToLowerInvariant(), "_hx$", "");
+        }
+
+        protected void InitializeRules(string path, bool layered)
+        {
+            Key = ModelKey(path, layered);
+            Engine = new SpineRuleEngine(this, Key);
+            string folder = Path.GetDirectoryName(path);
+            bool nested = layered && string.Equals(Path.GetFileName(folder), SkinScanner.SpineName(path), StringComparison.OrdinalIgnoreCase);
+            if (nested) folder = Path.GetDirectoryName(folder);
+            try
+            {
+                string file = Path.Combine(folder, (nested ? Path.GetFileName(folder) : SkinScanner.SpineName(path)) + ".spine-meta.json");
+                if (!File.Exists(file)) file = Path.Combine(folder, Key + ".spine-meta.json");
+                if (!File.Exists(file)) return;
+                var meta = new System.Web.Script.Serialization.JavaScriptSerializer().Deserialize<SpineMeta>(File.ReadAllText(file));
+                if (meta.SchemaVersion == 1)
+                    foreach (var item in meta.Hotspots)
+                        if (item != null && !string.IsNullOrEmpty(item.Name) && item.Width > 1 && item.Height > 1)
+                            hotspots[item.Name] = item;
+            }
+            catch (Exception) { hotspots.Clear(); }
+        }
+
+        internal override bool TryMetaHotspotBounds(string hit, out RectangleF bounds)
+        {
+            bounds = RectangleF.Empty;
+            SpineHotspotMeta item;
+            if (string.IsNullOrEmpty(hit) || !hotspots.TryGetValue(hit, out item)) return false;
+            bounds = new RectangleF((Origin.X + item.X) / Size.X, (Origin.Y - item.Y - item.Height) / Size.Y,
+                item.Width / Size.X, item.Height / Size.Y);
+            return bounds.IntersectsWith(new RectangleF(0, 0, 1, 1));
+        }
+
+        internal enum TouchPart { None, Head, Torso, Chest, Arm, FacialDetail, Neck }
         internal abstract SpineModel[] TouchLayers { get; }
         internal sealed class Region
         {
@@ -117,7 +200,10 @@ namespace AzurLaneL2D
         {
             var region = new Region();
             var layers = TouchLayers;
-            for (int i = layers.Length - 1; i >= 0; --i) layers[i].Collect(part, region);
+            // An inset or reflection can repeat the same part on a background
+            // layer. Never average its position with the foreground actor.
+            for (int i = layers.Length - 1; i >= 0 && region.Pieces.Count == 0; --i)
+                layers[i].Collect(part, region);
             // A thin clipping remnant may have many overlapping triangles.
             region.Pieces.RemoveAll(m => m.HitArea < region.Maximum * .02 ||
                 m.HitBounds.Width*m.HitBounds.Height < region.MaxBoxArea * .02);
@@ -137,7 +223,10 @@ namespace AzurLaneL2D
             if (regions.TryGetValue(id, out r)) return r;
             switch (id)
             {
-                case "TouchHead": r = Gather(TouchPart.Head); break;
+                case "TouchHead":
+                    r = Gather(TouchPart.Head);
+                    if (r.Area == 0) r = Gather(TouchPart.FacialDetail);
+                    break;
                 case "TouchBody": r = Gather(TouchPart.Torso); break;
                 case "TouchSpecial":
                     r = Gather(TouchPart.Chest);
@@ -148,6 +237,17 @@ namespace AzurLaneL2D
                     if (r.Area == 0) break;
                     var head = Resolve("TouchHead");
                     var b = r.Box;
+                    // A seated pose can expose only the lower torso below a prop.
+                    // Prefer the visible neckline over slicing through the prop.
+                    if (!arm && head.Area > 0 && head.Box.Top - b.Bottom > head.Box.Height)
+                    {
+                        var neck = Gather(TouchPart.Neck);
+                        if (neck.Area > 0 && neck.Box.Top > b.Bottom && neck.Box.Bottom < head.Box.Bottom)
+                        {
+                            r = neck;
+                            break;
+                        }
+                    }
                     double dx = (head.Box.Left + head.Box.Right - b.Left - b.Right) / 2;
                     double dy = (head.Box.Top + head.Box.Bottom - b.Top - b.Bottom) / 2;
                     double length = Math.Sqrt(dx*dx + dy*dy);
@@ -241,6 +341,23 @@ namespace AzurLaneL2D
             Meshes = meshes.ToArray();
             Order = new int[Meshes.Length];
             for (int i = 0; i < Order.Length; i++) Order[i] = i;
+            foreach (var layer in layers)
+                if (layer.ActiveSkinName != "default") activeSkinName = layer.ActiveSkinName;
+            CheckIdleFrame();
+            InitializeRules(SkinScanner.SpinePrimary(files), true);
+        }
+
+        internal override bool HasSkin(string name)
+        {
+            return layers.Exists(layer => layer.HasSkin(name));
+        }
+
+        internal override bool SetSkin(string name)
+        {
+            bool changed = false;
+            foreach (var layer in layers) changed |= layer.SetSkin(name);
+            if (changed) { activeSkinName = name; ResetRegions(); }
+            return changed;
         }
 
         internal override SpineModel[] TouchLayers { get { return touchLayers; } }
@@ -339,6 +456,7 @@ namespace AzurLaneL2D
             }
             var result = area;
             if (count > 0) result.Offset(dx / count / frame.Size.X, -dy / count / frame.Size.Y);
+            result.Intersect(new RectangleF(0, 0, 1, 1));
             return result;
         }
     }
@@ -448,10 +566,11 @@ namespace AzurLaneL2D
         {
             // Parse once per slot. Keep descriptive suffixes such as shadows and
             // accessories distinct from numbered copies of the body mesh.
-            name = name.Trim().ToLowerInvariant().Replace('-', '_');
-            name = Regex.Replace(name, @"^(?:(?:[0-9]+|zb|yb|left|right|l|r)_)+", "");
+            name = Regex.Replace(name.Trim(), @"^\[[^\]]+\]\s*", "").ToLowerInvariant().Replace('-', '_');
+            name = Regex.Replace(name, @"^(?:(?:[0-9]+|zb|yb|left|right|l|r|a|b|pose[0-9]*|yc[0-9]*)_)+", "");
+            name = Regex.Replace(name, @"_chunse$", "");
             name = Regex.Replace(name, @"(?:_[0-9]+)+$", "");
-            name = Regex.Replace(name, @"^(head|face|body|chest|breast|xiong|shenti|qugan)(?:_?[lr])?[0-9]+$", "$1");
+            name = Regex.Replace(name, @"^(head|face|body|chest|breast|xiong|shenti|qugan|zui|meimao|yanbai|yanzhu)(?:_?[ablr]+)?[0-9]+$", "$1");
             name = Regex.Replace(name, @"^(breast|chest|shenti|xiong|qugan|body|head|face|lian)_?[ablr]$", "$1");
             switch (name)
             {
@@ -462,6 +581,9 @@ namespace AzurLaneL2D
                     return TouchPart.Torso;
                 case "body_s": case "upper_body": case "chest": case "breast": case "xiong": case "胸":
                     return TouchPart.Chest;
+                case "bozi": return TouchPart.Neck;
+                case "zui": case "mm": case "meimao": case "yanbai": case "yanzhu":
+                    return TouchPart.FacialDetail;
                 case "gebo2": case "upperarm": case "upper_arm": case "dabi":
                     return TouchPart.Arm;
                 default: return TouchPart.None;
@@ -491,8 +613,13 @@ namespace AzurLaneL2D
 
         // Some exports use the default skin only for shared pieces. Select one
         // compatible variant that fills the most unresolved setup attachments.
-        private static Skin SelectSkin(SkeletonData data)
+        private static Skin SelectSkin(SkeletonData data, string explicitDefault)
         {
+            if (!string.IsNullOrEmpty(explicitDefault))
+            {
+                var preferred = data.FindSkin(explicitDefault);
+                if (preferred != null) return preferred;
+            }
             Skin best = null;
             int bestCount = 0;
             foreach (var skin in data.Skins)
@@ -532,9 +659,11 @@ namespace AzurLaneL2D
             Textures = pages.Images.ToArray();
             skeleton = new Skeleton(data);
             if (layerScale != 1) skeleton.SetScale(layerScale, layerScale);
-            var skin = SelectSkin(data);
+            var entry = SpineCatalog.Get(ModelKey(path, layered));
+            var skin = SelectSkin(data, entry == null ? null : entry.DefaultSkin);
             if (skin != null)
             {
+                activeSkinName = skin.Name;
                 skeleton.SetSkin(skin);
                 skeleton.SetupPose();
             }
@@ -546,7 +675,7 @@ namespace AzurLaneL2D
             Order = new int[Meshes.Length];
             for (int i = 0; i < Meshes.Length; i++)
             {
-                string label = data.Slots.Items[i].Name.Trim();
+                string label = Regex.Replace(data.Slots.Items[i].Name.Trim(), @"^\[[^\]]+\]\s*", "");
                 int.TryParse(Regex.Match(label, @"^[0-9]+(?=[_-])").Value, out groups[i]);
                 touchParts[i] = ClassifySlot(label);
                 Meshes[i] = new Mesh();
@@ -589,34 +718,29 @@ namespace AzurLaneL2D
             // A setup pose can live entirely outside the animated scene. Use
             // the resting pose once, keeping a fixed frame during camera moves.
             // Composite layers need their shared coordinate system.
-            if (!layered && idle != null) CheckIdleFrame();
-        }
-
-        private void CheckIdleFrame()
-        {
-            animation = idle;
-            Apply(0);
-            float left = float.PositiveInfinity, bottom = float.PositiveInfinity;
-            float right = float.NegativeInfinity, top = float.NegativeInfinity;
-            foreach (var mesh in Meshes)
-                if (mesh.Alpha > .01f && mesh.Indices.Length > 0)
-                    IncludeMesh(mesh, ref left, ref bottom, ref right, ref top);
-            if (!(right > left && top > bottom)) return;
-            var frame = new RectangleF(-Origin.X, Origin.Y - Size.Y, Size.X, Size.Y);
-            if (frame.IntersectsWith(RectangleF.FromLTRB(left, bottom, right, top))) return;
-            Size = new PointF(right - left, top - bottom);
-            Origin = new PointF(-left, top);
-        }
-
-        private static void IncludeMesh(Mesh mesh, ref float left, ref float bottom, ref float right, ref float top)
-        {
-            for (int i = 0; i < mesh.Points.Length; i += 2)
+            if (!layered)
             {
-                left = Math.Min(left, mesh.Points[i]);
-                right = Math.Max(right, mesh.Points[i]);
-                bottom = Math.Min(bottom, mesh.Points[i + 1]);
-                top = Math.Max(top, mesh.Points[i + 1]);
+                CheckIdleFrame();
+                InitializeRules(path, false);
             }
+        }
+
+        internal override bool HasSkin(string name)
+        {
+            return name == "default" ? skeleton.Data.DefaultSkin != null : skeleton.Data.FindSkin(name) != null;
+        }
+
+        internal override bool SetSkin(string name)
+        {
+            if (string.IsNullOrEmpty(name)) return false;
+            var skin = name == "default" ? skeleton.Data.DefaultSkin : skeleton.Data.FindSkin(name);
+            if (skin == null) return false;
+            skeleton.SetSkin(skin);
+            skeleton.SetupPose();
+            previousTime = -1;
+            activeSkinName = skin.Name;
+            ResetRegions();
+            return true;
         }
 
         public override float SelectClip(Clip clip)
@@ -624,7 +748,8 @@ namespace AzurLaneL2D
             var selected = clip == null ? null : skeleton.Data.FindAnimation(clip.Path) ?? idle;
             // A zero-length animation switches an expression over the idle loop.
             pose = selected != null && selected.Duration == 0 ? selected : null;
-            animation = pose == null ? selected : idle;
+            var resting = Engine == null ? idle : skeleton.Data.FindAnimation(Engine.CurrentIdle) ?? idle;
+            animation = pose == null ? selected : resting;
             previousTime = -1;
             return animation == null ? 0 : animation.Duration;
         }

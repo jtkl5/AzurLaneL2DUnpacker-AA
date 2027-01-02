@@ -14,6 +14,8 @@ namespace AzurLaneL2D
         private SpineAnchor spineAnchor;
         // Runtime state only. The saved profile contains all stages.
         internal bool Inactive;
+        internal bool FrameRelative;
+        internal bool UsesSpineMeta;
         internal string[] ActiveIn;
         internal bool SceneBound { get { return ActiveIn != null && !string.IsNullOrEmpty(Drawable); } }
         public string Name { get; set; }
@@ -88,9 +90,31 @@ namespace AzurLaneL2D
             return true;
         }
 
+        private RectangleF FollowSpine(PreviewModel model, RectangleF rect)
+        {
+            if (spineAnchor == null || !spineAnchor.Matches(model, rect))
+                spineAnchor = new SpineAnchor(model, rect);
+            return spineAnchor.Follow();
+        }
+
         private RectangleF SourceBounds(PreviewModel model)
         {
             RectangleF rect;
+            UsesSpineMeta = false;
+            if (model.SpineEngine != null && !string.IsNullOrEmpty(Drawable) &&
+                model.TryMetaHotspotBounds(model.SpineEngine.MetaHit(Drawable), out rect))
+            {
+                UsesSpineMeta = true;
+                return FollowSpine(model, rect);
+            }
+            if (model.SpineEngine != null && Drawable != null && Drawable.StartsWith("SpineHit:", StringComparison.Ordinal))
+            {
+                var frame = FrameRelative ? RectangleF.Intersect(model.TouchFrame, new RectangleF(0, 0, 1, 1)) :
+                    new RectangleF(0, 0, 1, 1);
+                rect = new RectangleF(frame.X + frame.Width * X, frame.Y + frame.Height * Y,
+                    frame.Width * Width, frame.Height * Height);
+                return FollowSpine(model, rect);
+            }
             if (SceneBound)
             {
                 var current = model as CubismModel;
@@ -109,13 +133,11 @@ namespace AzurLaneL2D
             if (live == null && (Drawable == "TouchHead" || Drawable == "TouchBody" || Drawable == "TouchSpecial"))
             {
                 if (model.TryTouchBounds(Drawable, out rect)) return rect;
-                var frame = model.TouchFrame;
+                var frame = RectangleF.Intersect(model.TouchFrame, new RectangleF(0, 0, 1, 1));
                 rect = new RectangleF(frame.X + X * frame.Width, frame.Y + Y * frame.Height,
                     Width * frame.Width, Height * frame.Height);
                 if (!(model is SpineModel || model is LayeredPainting)) return rect;
-                if (spineAnchor == null || !spineAnchor.Matches(model, rect))
-                    spineAnchor = new SpineAnchor(model, rect);
-                return spineAnchor.Follow();
+                return FollowSpine(model, rect);
             }
             return new RectangleF(X, Y, Width, Height);
         }
@@ -270,63 +292,15 @@ namespace AzurLaneL2D
                 RegexOptions.IgnoreCase);
         }
 
-        // Prefer explicit body-part labels. For generic exports use the same
-        // head / special / body numbering as the default tap bindings.
-        private static string SpineDrag(PreviewModel model, string key, int number)
-        {
-            string suffix = number.ToString();
-            foreach (string prefix in new[] { "touch_drag", "drag", "tuozhuai" })
-            {
-                string named = Find(model, prefix + "_" + key, prefix + key);
-                if (named.Length > 0) return named;
-            }
-            foreach (string prefix in new[] { "touch_drag", "drag", "tuozhuai" })
-            {
-                string match = Find(model, prefix + suffix, prefix + "_" + suffix);
-                if (match.Length > 0) return match;
-                if (key == "special")
-                {
-                    match = Find(model, prefix + "_ex", prefix + "ex");
-                    if (match.Length > 0) return match;
-                }
-                match = Find(model, prefix);
-                if (match.Length > 0) return match;
-            }
-            var generic = model.Clips.Where(c => IsSpineDrag(c.Label) &&
-                !Regex.IsMatch(c.Label, "head|special|body", RegexOptions.IgnoreCase)).ToList();
-            return generic.Count == 0 ? "" : generic[(number - 1) % generic.Count].Label;
-        }
-
-        public static string ResolveSpineDrag(PreviewModel model, TouchZone zone, float dx, float dy)
-        {
-            if (zone.ManualDrag && !string.IsNullOrEmpty(zone.Drag)) return zone.Drag;
-            if (string.IsNullOrEmpty(zone.Drag))
-            {
-                var choices = model.Clips.Where(c => IsSpineDrag(c.Label)).ToList();
-                if (choices.Count == 0) return "";
-                int dir = Math.Abs(dx) > Math.Abs(dy) ? (dx > 0 ? 0 : 1) : (dy > 0 ? 2 : 3);
-                return choices[dir % choices.Count].Label;
-            }
-            // Some exports pair drag1..3 with drag_ex1..3. Choose once, at drag start.
-            if ((Math.Abs(dx) > Math.Abs(dy) ? dx : dy) < 0 && zone.Drag == zone.AutoDrag)
-            {
-                var match = Regex.Match(zone.Drag, @"^(touch_drag|drag|tuozhuai)_?([0-9]+)$", RegexOptions.IgnoreCase);
-                if (match.Success)
-                {
-                    string alternate = Find(model, match.Groups[1].Value + "_ex" + match.Groups[2].Value);
-                    if (alternate.Length > 0) return alternate;
-                }
-            }
-            return zone.Drag;
-        }
-
         public static InteractionProfile Defaults(PreviewModel model, string file)
         {
             var profile = new InteractionProfile { Zones = new List<TouchZone>() };
             var areas = HitDetection.Detect(model, file);
             bool spine = model is SpineModel || model is LayeredPainting;
             var fallback = model.Clips.Where(c => c.Label != model.Clips[0].Label &&
-                (!spine || !IsSpineDrag(c.Label))).Select(c => c.Label).ToList();
+                (!spine || (!IsSpineDrag(c.Label) &&
+                    !Regex.IsMatch(c.Label, @"^(?:change_in|change_out|login|ex|normal2?|stand|.*_(?:normal|hx))$", RegexOptions.IgnoreCase) &&
+                    !model.SpineEngine.IsKnownIdle(c.Label)))).Select(c => c.Label).ToList();
             string[] keys = { "head", "special", "body" };
             string[] titles = { "摸头", "特殊触摸", "普通触摸" };
             string[] actions = {
@@ -342,12 +316,16 @@ namespace AzurLaneL2D
                 string action = actions[i];
                 if (action.Length == 0 && fallback.Count > 0) action = fallback[i % fallback.Count];
                 var zone = new TouchZone { Name = titles[i], Drawable = id, Click = action, Drag = "", Cue = "" };
-                if (spine) zone.Drag = SpineDrag(model, keys[i], i + 1);
                 zone.SetBounds(rect);
                 if (keys[i] == "special") profile.Zones.Insert(0, zone);
                 else profile.Zones.Add(zone);
             }
             var live = model as CubismModel;
+            if (model.SpineEngine != null)
+            {
+                model.SpineEngine.PopulateZones(profile);
+                model.SpineEngine.Attach(profile);
+            }
             if (live!=null) file=live.Key+".model3.json";
             if (live != null)
             {
@@ -365,20 +343,24 @@ namespace AzurLaneL2D
         }
 
         // Re-evaluate automatic choices on every load. Keep edits and deletions local.
-        public void ReconcileSpine(InteractionProfile fresh)
+        public void ReconcileSpine(InteractionProfile fresh, PreviewModel model)
         {
-            foreach (var zone in Zones)
+            foreach (var basis in fresh.Zones)
             {
-                if (zone.ManualDrag || string.IsNullOrEmpty(zone.Drawable)) continue;
-                var basis = fresh.Zones.Find(z => z.Drawable == zone.Drawable);
-                if (basis == null) continue;
-                if (!string.IsNullOrEmpty(zone.Drag) && zone.Drag != zone.AutoDrag)
+                var zone = Zones.Find(z => z.Drawable == basis.Drawable);
+                if (zone == null)
                 {
-                    zone.ManualDrag = true;
+                    if (basis.Drawable.StartsWith("SpineHit:", StringComparison.Ordinal)) Zones.Add(basis);
                     continue;
                 }
-                zone.Drag = zone.AutoDrag = basis.Drag;
+                zone.FrameRelative = basis.FrameRelative;
+                if (zone.AutoClick != null && zone.Click != zone.AutoClick) zone.ManualClick = true;
+                if (!string.IsNullOrEmpty(zone.Drag) && zone.Drag != zone.AutoDrag &&
+                    (zone.AutoDrag != null || !IsSpineDrag(zone.Drag))) zone.ManualDrag = true;
+                if (!zone.ManualDrag) zone.Drag = zone.AutoDrag = basis.Drag;
+                if (!zone.ManualClick) zone.Click = zone.AutoClick = basis.Click;
             }
+            model.SpineEngine.Attach(this);
         }
 
         public void Reconcile(InteractionProfile fresh, CubismModel model)
@@ -712,6 +694,7 @@ namespace AzurLaneL2D
         {
             var live = model as CubismModel;
             if (live != null) return live.Engine.GetCapability(zone);
+            if (model.SpineEngine != null) return model.SpineEngine.GetCapability(zone);
             bool click = !string.IsNullOrEmpty(zone.Click) || !string.IsNullOrEmpty(zone.Cue);
             if (!string.IsNullOrEmpty(zone.Drag)) return click ? ZoneCapability.ClickAndDrag : ZoneCapability.DragFree;
             return click ? ZoneCapability.Click : ZoneCapability.None;

@@ -820,14 +820,21 @@ namespace AzurLaneL2D
                 if (programmatic) return;
                 NoteUserInput();
                 activeCue = automaticCue = null;
+                if (spine)
+                {
+                    model.SpineEngine.CancelSequence();
+                    string label = clips.Text;
+                    if (model.SpineEngine.Blocked(label))
+                    {
+                        StartClip(currentIdle, null, false);
+                        return;
+                    }
+                    StartClip(model.SpineEngine.MapExpression(label), null, !IsWaitingClip(label));
+                    return;
+                }
                 ResetInteraction();
                 once = !IsWaitingClip(clips.Text);
-                if (!once && !spine) currentIdle = clips.Text;
-                if (once && spine)
-                {
-                    string loop, follow;
-                    if (FindSpineSequence(clips.Text, out loop, out follow)) nextIdle = loop;
-                }
+                if (!once) currentIdle = clips.Text;
                 SelectMotion();
                 // A numbered idle selected from the list has no parent page.
                 // A catalog entry can describe other pages but not this one.
@@ -1112,6 +1119,7 @@ namespace AzurLaneL2D
                     live.IdleLabel = currentIdle;
                     if (clip != null) live.ResetForAction(clip.Label, profile == null ? null : profile.States);
                 }
+                if (spine && once && clip != null) model.SpineEngine.BeginAction(clip.Label);
                 duration = model.SelectClip(clip);
                 if (live != null && clip != null) live.Engine.Enter(clip.Label);
                 if (live != null && profile != null && clip != null && duration > 0)
@@ -1126,7 +1134,6 @@ namespace AzurLaneL2D
                 if (live != null && profile != null && clip != null) PlanTransition(live, clip.Label);
                 actionPlaying = once || !IsWaitingClip(clip == null ? "" : clip.Label);
                 motionRate = 1f;
-                UpdateSpineZones();
                 if (!actionPlaying && states != null && clip != null)
                 {
                     if (states.Timed != null) states.Timed.TryGetValue(clip.Label, out timedStage);
@@ -1299,6 +1306,16 @@ namespace AzurLaneL2D
             if (idleFallback != null && time >= duration) DrawTime(duration);
             if ((once || idleFallback != null) && time >= duration)
             {
+                if (spine)
+                {
+                    string segment = model.SpineEngine.NextAction();
+                    if (segment != null)
+                    {
+                        StartClip(segment, null, true);
+                        nextIdle = model.SpineEngine.HomeIdle;
+                        return;
+                    }
+                }
                 string destination = idleFallback ?? nextIdle ?? currentIdle;
                 if (inferredTransition && live != null)
                     destination = live.InferNextIdle(live.SelectedLabel) ?? destination;
@@ -1314,7 +1331,7 @@ namespace AzurLaneL2D
                 try { SwitchClip(destination, null, false, continueVoice ? speechTime : 0, startAt); }
                 finally { continuingHold = false; }
                 if (spine && destination != model.Clips[0].Label)
-                    ShowNotice("再次点击同一触点继续");
+                    ShowNotice(destination == "ex" ? "EX 待机 · 点击或滑动可返回常态" : "再次点击同一触点继续");
                 else if (spine) ShowNotice("");
                 if (checkControls && currentIdle == destination) idleFallback = model.Clips[0].Label;
                 return;
@@ -1328,6 +1345,8 @@ namespace AzurLaneL2D
                 if (candidates.Length == 0)
                     candidates = model.Clips.Where(c => c.Label.StartsWith("touch_idle") ||
                         c.Label.StartsWith("ex") || c.Label.StartsWith("待机") || c.Label.StartsWith("闲置")).Where(c => interactionEvents.Allows(c.Label)).ToArray();
+                if (spine) candidates = candidates.Where(c => !model.SpineEngine.IsKnownIdle(c.Label) &&
+                    !model.SpineEngine.Blocked(c.Label)).ToArray();
                 if (candidates.Length > 0)
                 {
                     StartClip(candidates[random.Next(candidates.Length)].Label, null, true);
@@ -1426,6 +1445,7 @@ namespace AzurLaneL2D
             resumeAt = 0;
             currentIdle = model.Clips.Count > 0 ? model.Clips[0].Label : "";
             var live = model as CubismModel;
+            if (model.SpineEngine != null) model.SpineEngine.Reset();
             if (profile != null) profile.ResetChoices();
             if (live != null) { live.ClearSwitches(); live.Engine.Reset(); }
             clickSequence.Ensure(live, profile, true);
@@ -1456,9 +1476,11 @@ namespace AzurLaneL2D
             bool resume = single && timedStage != null && timedStage.ResumeAfter != null &&
                 timedStage.ResumeAfter.TryGetValue(name, out earliest);
             resumeAt = 0;
-            // Spine's intermediate loop is local to one interaction. Other
-            // gestures and the final segment should return to the home pose.
-            if (!single && !spine) currentIdle = name;
+            if (!single && (!spine || model.SpineEngine.IsKnownIdle(name)))
+            {
+                currentIdle = name;
+                if (spine) model.SpineEngine.EnterIdle(name);
+            }
             nextIdle = single ? currentIdle : null;
             once = single;
             activeCue = cue;
@@ -1776,7 +1798,7 @@ namespace AzurLaneL2D
             }
             menu.Items.Add(sensitivity);
             var poses=new ToolStripMenuItem("待机姿态");
-            foreach(var clip in model.Clips.Where(c=>CubismModel.IsIdle(c.Label)))
+            foreach(var clip in model.Clips.Where(c=>spine ? model.SpineEngine.IsKnownIdle(c.Label) : CubismModel.IsIdle(c.Label)))
             {
                 string idle=clip.Label;
                 var option=new ToolStripMenuItem(idle) { Checked=currentIdle==idle };
@@ -1788,7 +1810,7 @@ namespace AzurLaneL2D
                 };
                 poses.DropDownItems.Add(option);
             }
-            if(!spine && poses.DropDownItems.Count>1) menu.Items.Add(poses);
+            if(poses.DropDownItems.Count>1) menu.Items.Add(poses);
 
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(volume);
@@ -1865,63 +1887,26 @@ namespace AzurLaneL2D
             else if (surface.ShowZones) ShowNotice("未点中区域，可在面板中重新框选");
         }
 
-        private bool FindSpineSequence(string action, out string loop, out string follow)
-        {
-            loop = InteractionProfile.Find(model, action + "_normal");
-            follow = InteractionProfile.Find(model, action + "_2");
-            return !string.IsNullOrEmpty(action) && loop.Length > 0 && follow.Length > 0;
-        }
-
         private bool IsWaitingClip(string label)
         {
+            if (spine) return model.SpineEngine.IsKnownIdle(label);
             if (clips.SelectedIndex == 0 || CubismModel.IsIdle(label)) return true;
-            if (spine)
-                return label.Equals("normal", StringComparison.OrdinalIgnoreCase) ||
-                    label.Equals("stand", StringComparison.OrdinalIgnoreCase) ||
-                    label.EndsWith("_normal", StringComparison.OrdinalIgnoreCase);
             return profile != null && profile.States != null && profile.States.After != null &&
                 profile.States.After.ContainsValue(label);
         }
 
-        private void UpdateSpineZones()
+        private void ExecuteSpineTrigger(TouchZone zone, SpineTriggerResult result)
         {
-            if (!spine || profile == null) return;
-            // Only the waiting loop accepts a continuation.
-            TouchZone active = null;
-            foreach (var zone in profile.Zones)
+            interacted = true;
+            if (!string.IsNullOrEmpty(result.SkinChange)) model.SetSkin(result.SkinChange);
+            if (string.IsNullOrEmpty(result.Action))
             {
-                string loop, follow;
-                string action = string.IsNullOrEmpty(zone.Click) && string.IsNullOrEmpty(zone.Cue)
-                    ? zone.Drag : zone.Click;
-                if (!FindSpineSequence(action, out loop, out follow)) continue;
-                if (clips.Text == loop)
-                {
-                    active = zone;
-                    break;
-                }
+                StartClip(result.NextIdle, zone.Cue, false);
+                return;
             }
-            foreach (var zone in profile.Zones)
-                zone.Inactive = active != null && zone != active;
-            surface.Invalidate();
-        }
-
-        private bool HandleSpineSequence(string action, string cue, string preferred)
-        {
-            string loop, follow;
-            if (!FindSpineSequence(action, out loop, out follow)) return false;
-
-            if (clips.Text == loop)
-            {
-                StartClip(follow, null, true);
-                ShowNotice("正在播放后续动作");
-            }
-            else
-            {
-                SwitchClip(action, cue, true, 0, 0, preferred);
-                nextIdle = loop;
-                ShowNotice("切换完成后，点击出现的触点继续");
-            }
-            return true;
+            SwitchClip(result.Action, zone.Cue, true, 0, 0, result.VoiceEvent);
+            nextIdle = result.NextIdle;
+            ShowNotice(result.Notice);
         }
 
         private bool CanStartGesture(TouchZone zone)
@@ -1959,6 +1944,18 @@ namespace AzurLaneL2D
         {
             if (HandleTargetTap(zone)) return;
             if (zone == null || !CanStartGesture(zone)) return;
+            if (spine)
+            {
+                if (once && nextIdle != currentIdle) return;
+                SpineTriggerResult trigger;
+                if (model.SpineEngine.TryTrigger(zone, false, out trigger))
+                {
+                    ExecuteSpineTrigger(zone, trigger);
+                    return;
+                }
+                var capability = model.SpineEngine.GetCapability(zone);
+                if (capability != ZoneCapability.Click && capability != ZoneCapability.ClickAndDrag) return;
+            }
             interacted = true;
             var live = model as CubismModel;
             clickSequence.Ensure(live, profile);
@@ -2078,10 +2075,10 @@ namespace AzurLaneL2D
                 ShowNotice("当前状态下无法触发，请先复原互动开关");
                 return;
             }
-            if (spine && HandleSpineSequence(action, cue, preferred)) return;
             string label = action == "touch_body" && zone.IsDrag() ? "普通触摸（备用）" : action;
             string message = zone.Name + " · " + (string.IsNullOrEmpty(label) ? cue : label);
             ShowNotice(message);
+            if (spine) action = model.SpineEngine.MapExpression(action);
             SwitchClip(action, cue, true, 0, 0, preferred);
             if (!draggingInput && duration > 0 && string.Equals(clips.Text, action, StringComparison.OrdinalIgnoreCase)) interactionEvents.Applied(zone);
             if (notice.Text == message) interactionNotice = message;
@@ -2095,6 +2092,22 @@ namespace AzurLaneL2D
                 return;
             }
             if (!draggingModel && !CanStartGesture(pressed)) return;
+            if (spine)
+            {
+                if (pressed == null || (once && nextIdle != currentIdle) || (from == to && !finished)) return;
+                SpineTriggerResult trigger;
+                if (model.SpineEngine.TryTrigger(pressed, true, out trigger))
+                {
+                    surface.CancelGesture();
+                    ExecuteSpineTrigger(pressed, trigger);
+                }
+                else if (pressed.ManualDrag && !string.IsNullOrEmpty(pressed.Drag) && !model.SpineEngine.Blocked(pressed.Drag))
+                {
+                    surface.CancelGesture();
+                    StartClip(pressed.Drag, pressed.Cue, true);
+                }
+                return;
+            }
             var source = model as CubismModel;
             if (source != null && !source.IsLegacy && !L2dRuleEngine.CanDrag(source.Engine.GetCapability(pressed))) return;
             var hold = interactionEvents.Hold(pressed);
@@ -2158,7 +2171,6 @@ namespace AzurLaneL2D
                     return;
                 }
                 string drag = zone == null ? "" : zone.Drag;
-                if (spine && zone != null) drag = InteractionProfile.ResolveSpineDrag(model, zone, dx, dy);
                 string directional = profile.DirectionalDrag(model as CubismModel, zone, dx, dy);
                 if (directional != null) drag = directional;
                 if (source != null && string.IsNullOrEmpty(drag)) return;
@@ -2216,7 +2228,7 @@ namespace AzurLaneL2D
             if (!File.Exists(ProfilePath)) return defaults;
             var saved = InteractionProfile.Load(ProfilePath);
             saved.Upgrade(model, modelPath);
-            if (spine) saved.ReconcileSpine(defaults);
+            if (spine) saved.ReconcileSpine(defaults, model);
             else saved.Reconcile(defaults, (CubismModel)model);
             // An automatic migration is not a user edit in a second preview.
             saved.Remember();

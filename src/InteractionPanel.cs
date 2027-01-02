@@ -798,7 +798,7 @@ namespace AzurLaneL2D
             foreach (var zone in profile.Zones)
                 if (profile.SwitchFor(zone, model as CubismModel) != null && !clicks.Items.Contains(zone.Click)) clicks.Items.Add(zone.Click);
             binding = false;
-            UpdateSpineZones();
+            if (model.SpineEngine != null) model.SpineEngine.Attach(profile);
             SelectZone();
         }
 
@@ -836,7 +836,7 @@ namespace AzurLaneL2D
             var live = model as CubismModel;
             if (live != null) live.Engine.Attach(profile);
             clickSequence.Ensure(model as CubismModel, profile);
-            UpdateSpineZones();
+            if (model.SpineEngine != null) model.SpineEngine.Attach(profile);
             string selected = Zone == null ? null : Zone.ZoneId;
             try
             {

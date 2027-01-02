@@ -15,6 +15,8 @@ from __future__ import annotations
 
 import argparse
 import gc
+import json
+import math
 import os
 import tempfile
 import re
@@ -213,6 +215,106 @@ def spine_jobs(source: Path):
         yield path, deps
 
 
+def extract_spine_hotspots(env, primary_key):
+    """Resolve RectTransforms in the common parent's space, ignoring external references."""
+    names, nodes, children = {}, {}, {}
+    for obj in env.objects:
+        kind = obj.type.name
+        if kind not in ("GameObject", "RectTransform", "Transform"):
+            continue
+        tree = obj.read_typetree()
+        key = (id(obj.assets_file), obj.path_id)
+        if kind == "GameObject":
+            names[key] = tree["m_Name"].strip()
+        else:
+            nodes[key] = tree
+            parent = (key[0], tree["m_Father"]["m_PathID"])
+            children.setdefault(parent, []).append(key)
+
+    def name(key):
+        return names.get((key[0], nodes[key]["m_GameObject"]["m_PathID"]), "")
+
+    def axis(key, dim, parent=None):
+        node = nodes[key]
+        size = node.get("m_SizeDelta", {}).get(dim, 0)
+        pivot = node.get("m_Pivot", {}).get(dim, .5)
+        scale = node["m_LocalScale"][dim]
+        if parent is None:
+            return 0, size, scale, (pivot - .5) * size * scale
+        center, length, factor, origin = parent
+        if "m_AnchoredPosition" in node:
+            low, high = node["m_AnchorMin"][dim], node["m_AnchorMax"][dim]
+            size += (high - low) * length
+            anchor = low + pivot * (high - low)
+            origin = center + ((anchor - .5) * length + node["m_AnchoredPosition"][dim]) * factor
+        else:
+            origin += node["m_LocalPosition"][dim] * factor
+        scale *= factor
+        return origin + (.5 - pivot) * size * scale, size, scale, origin
+
+    def rect(key, parent=None):
+        return [axis(key, dim, parent[i] if parent else None) for i, dim in enumerate("xy")]
+
+    for root, siblings in children.items():
+        if root not in nodes:
+            continue
+        hit = next((k for k in siblings if name(k).lower() == "hitarea"), None)
+        if hit is None:
+            continue
+        frame = rect(root)
+        candidates = [k for k in siblings if name(k).lower().startswith("lihui_")
+                      or name(k).lower() == primary_key.lower()]
+        if not candidates:
+            continue
+
+        def rank(k):
+            x, y = rect(k, frame)
+            label = name(k).lower()
+            return label == "lihui_" + primary_key.lower(), label.startswith("lihui_"), abs(x[1] * y[1])
+
+        ref = rect(max(candidates, key=rank), frame)
+        if not all(a[2] for a in ref):
+            continue
+        pending, seen, spots = [(hit, frame)], set(), []
+        while pending:
+            key, parent = pending.pop()
+            if key in seen:
+                continue
+            seen.add(key)
+            box = rect(key, parent)
+            pending.extend((child, box) for child in children.get(key, []))
+            label = name(key)
+            if label.lower() in ("", "range", "no", "hitarea", "mask"):
+                continue
+            x, y = [(a[0] - b[3]) / b[2] for a, b in zip(box, ref)]
+            w, h = [abs(a[1] * a[2] / b[2]) for a, b in zip(box, ref)]
+            if w > 1 and h > 1 and all(map(math.isfinite, (x, y, w, h))):
+                spots.append(dict(Name=label, X=x-w/2, Y=y-h/2, Width=w, Height=h))
+        if spots:
+            return dict(SchemaVersion=1, Hotspots=sorted(spots, key=lambda row: row["Name"]))
+    return None
+
+
+def save_spine_meta(env, target, stem, skip_existing):
+    try:
+        meta = extract_spine_hotspots(env, stem)
+        path = target / (safe_file(stem) + ".spine-meta.json")
+        if not meta or (skip_existing and path.exists()):
+            return False
+        target.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(dir=target, delete=False) as stream:
+            temp = Path(stream.name)
+        try:
+            temp.write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
+            os.replace(temp, path)
+        finally:
+            temp.unlink(missing_ok=True)
+        return True
+    except Exception as exc:
+        print("Spine hitArea:", exc, file=sys.stderr)
+        return False
+
+
 def export_spine(source: Path, target: Path, skip_existing: bool, dependencies) -> bool:
     import UnityPy
 
@@ -256,12 +358,23 @@ def export_spine(source: Path, target: Path, skip_existing: bool, dependencies) 
                 raise ValueError("同一包内出现重名骨架或图集 " + filename)
             texts[filename] = data
 
+    stem = spine_key(source)
+    if len(skeletons) == 1:
+        stem = re.sub(r"(?i)\.(?:skel|json)(?:\.dat)?$", "", next(iter(skeletons.values()))[0])
+    elif not skeletons:
+        # Prefab-only downloads still carry usable interaction geometry.
+        for obj in env.objects:
+            if obj.type.name == "GameObject":
+                label = obj.peek_name() or ""
+                if label.casefold() == stem.casefold():
+                    stem = label
+                    break
+    changed = save_spine_meta(env, target, stem, skip_existing)
     if not skeletons:
         raise ValueError("包内未找到 Spine 骨架，请检查同目录的 " + spine_key(source) + "_res 资源包")
     if not atlases:
         raise ValueError("缺少 Spine 图集描述 .atlas")
 
-    changed = False
     key = spine_key(source).casefold()
     # Shared resource bundles can hold a regular and an _hx variant or several layers.
     regular = key.removesuffix("_hx")

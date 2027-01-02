@@ -20,6 +20,16 @@ namespace AzurLaneL2D
         public RectangleF TouchFrame = new RectangleF(0, 0, 1, 1);
         internal bool IsolatedFigure;
 
+        internal virtual SpineRuleEngine SpineEngine { get { return null; } }
+        internal virtual string ActiveSkinName { get { return ""; } }
+        internal virtual bool HasSkin(string name) { return false; }
+        internal virtual bool SetSkin(string name) { return false; }
+        internal virtual bool TryMetaHotspotBounds(string hit, out RectangleF bounds)
+        {
+            bounds = RectangleF.Empty;
+            return false;
+        }
+
         internal virtual bool TryTouchBounds(string drawable, out RectangleF bounds)
         {
             bounds = RectangleF.Empty;
