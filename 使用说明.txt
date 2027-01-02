@@ -1,8 +1,8 @@
-﻿碧蓝立绘工坊 1.0.0（AzurLaneL2DUnpacker-AA）
+﻿碧蓝立绘工坊 1.0.4（AzurLaneL2DUnpacker-AA）
 Windows x64 · .NET Framework 4.8
 
 使用可运行包
-将整个发行包解压到可写目录，双击 1.0.0.exe 即可启动，Spine 已内嵌。
+将整个发行包解压到可写目录，双击 1.0.4.exe 即可启动，Spine 已内嵌。
 GitHub Release 完整可运行包已在 data\*.json 中备好舰船与皮肤中文名、Live2D 互动规则、语音映射与台词、WIKI 角色标签，解压后即可离线使用。皮肤分类索引已内嵌。
 源码构建或自定义更新时，可通过「工具 → 补齐中文名与语音互动表…」补齐缺表，关闭下载窗口后生效。也可在程序根目录运行 .\scripts\fetch-data.ps1 后重启。已有表会保留。
 标签来自碧蓝航线 WIKI 各页编者，一般内容适用 CC BY-NC-SA 3.0，游戏素材及另有声明的内容除外。
@@ -13,7 +13,7 @@ GitHub Release 完整可运行包已在 data\*.json 中备好舰船与皮肤中�
 1. 执行 .\scripts\setup-tools.ps1 安装解包、立绘合成和语音工具。只想查看缺件时加 -CheckOnly。
 2. 执行 .\scripts\fetch-data.ps1 准备名称、形态、互动和语音表。可选 -IncludeWikiTags。自备国服 Lua 表的目录结构见 data\README.md。
 3. 从官方渠道自行取得有权使用的预览库，放入 tools\PreviewRuntime。Live2D 需要 Windows x64 版 Live2DCubismCore.dll。动态立绘需要 Spine 4.3 通用版 spine-csharp.dll，无需 Unity。
-4. 执行 .\build.ps1 -OpenSource 后运行 1.0.0.exe。开源构建不嵌入上述运行库，运行时请保留同级 tools 和 data。缺少 Spine 或指定 -NoSpine 时仍能编译，补齐该 DLL 后需重编。Live2D 库可在运行前补齐。
+4. 执行 .\build.ps1 -OpenSource 后运行 1.0.4.exe。开源构建不嵌入上述运行库，运行时请保留同级 tools 和 data。缺少 Spine 或指定 -NoSpine 时仍能编译，补齐该 DLL 后需重编。Live2D 库可在运行前补齐。
 只编译时可以跳过前面三步。没有游戏表时可按资源名浏览，补表并重新编译后才能使用完整的分类和配对。授权与来源详见 LICENSE 和 docs\THIRD_PARTY_NOTICES.md。
 
 快速操作

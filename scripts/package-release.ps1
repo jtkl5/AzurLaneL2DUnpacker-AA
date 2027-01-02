@@ -147,7 +147,7 @@ function New-ReleaseBundle {
     $keepWork = $false
     [IO.Directory]::CreateDirectory($runtime) | Out-Null
     try {
-        & "$root\build.ps1" -TestOutput "$stage\1.0.0.exe"
+        & "$root\build.ps1" -TestOutput "$stage\1.0.4.exe"
         $core = 'Live2DCubismCore.dll'
         $archive = [IO.Compression.ZipFile]::Open("$runtime\Live2DCubismCore.zip",'Create')
         try {

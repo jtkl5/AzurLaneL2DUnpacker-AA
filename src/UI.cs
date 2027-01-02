@@ -2653,7 +2653,7 @@ namespace AzurLaneL2D
     public sealed class HelpForm : Form
     {
         private const string HelpText =
-            "碧蓝立绘工坊 v1.0.0\n\n" +
+            "碧蓝立绘工坊 v1.0.4\n\n" +
             "一、准备游戏资源\n" +
             "先设置输出目录，点击右上角“自动查找”，选择来源，输入舰船、皮肤或资源名，勾选后点击“解包所选”。\n" +
             "有本地碧蓝WIKI 数据时，直接输入完整角色标签，如「米白色」。空格可组合条件，如「海风 米白色」。加 # 只查标签。\n" +

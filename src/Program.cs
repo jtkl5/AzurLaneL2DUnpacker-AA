@@ -7,12 +7,12 @@ using System.Threading;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
 
-[assembly: AssemblyTitle("1.0.0")]
+[assembly: AssemblyTitle("1.0.4")]
 [assembly: AssemblyDescription("Azur Lane skin unpacker")]
-[assembly: AssemblyProduct("1.0.0")]
-[assembly: AssemblyVersion("1.0.0.0")]
-[assembly: AssemblyFileVersion("1.0.0.0")]
-[assembly: AssemblyInformationalVersion("1.0.0")]
+[assembly: AssemblyProduct("1.0.4")]
+[assembly: AssemblyVersion("1.0.4.0")]
+[assembly: AssemblyFileVersion("1.0.4.0")]
+[assembly: AssemblyInformationalVersion("1.0.4")]
 
 namespace AzurLaneL2D
 {

@@ -12,7 +12,7 @@ foreach ($name in 'Core.cs','DataFetcher.cs','PreviewTheme.cs','LoadingArt.cs','
     if (-not (Test-Path $p)) { throw "missing source: $p" }
     $files += $p
 }
-$out = if ($TestOutput) { $TestOutput } else { Join-Path $root '1.0.0.exe' }
+$out = if ($TestOutput) { $TestOutput } else { Join-Path $root '1.0.4.exe' }
 $argsList = @('/nologo','/langversion:5','/define:DATA_FETCHER','/target:winexe','/codepage:65001','/optimize+','/unsafe+','/platform:x64','/debug-')
 $manifest = Join-Path $src 'app.manifest'
 if (Test-Path $manifest) { $argsList += ('/win32manifest:' + $manifest) }
