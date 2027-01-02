@@ -171,7 +171,7 @@ namespace AzurLaneL2D
                 if (!File.Exists(file)) file = Path.Combine(folder, Key + ".spine-meta.json");
                 if (!File.Exists(file)) return;
                 var meta = new System.Web.Script.Serialization.JavaScriptSerializer().Deserialize<SpineMeta>(File.ReadAllText(file));
-                if (meta.SchemaVersion == 1)
+                if (meta != null && meta.SchemaVersion >= 2 && meta.Hotspots != null)
                     foreach (var item in meta.Hotspots)
                         if (item != null && !string.IsNullOrEmpty(item.Name) && item.Width > 1 && item.Height > 1)
                             hotspots[item.Name] = item;

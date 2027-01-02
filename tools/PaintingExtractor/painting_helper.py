@@ -335,25 +335,65 @@ def painting_meta(az, trim, target, stem):
 
 def extract_spine_hotspots(env, primary_key):
     nodes, children, name, rect = rect_transforms(env)
+    graphics = {}
+    for obj in env.objects:
+        if obj.type.name != "MonoBehaviour":
+            continue
+        try:
+            tree = obj.read_typetree()
+        except Exception:
+            # Some bundles omit MonoBehaviour type trees.
+            continue
+        if isinstance(tree, dict) and "skeletonDataAsset" in tree:
+            owner = tree.get("m_GameObject") or {}
+            if owner.get("m_PathID") and not owner.get("m_FileID"):
+                graphics[id(obj.assets_file), owner["m_PathID"]] = tree
+
+    def number(value, default):
+        try:
+            value = float(value)
+        except (TypeError, ValueError):
+            return default
+        return value if math.isfinite(value) else default
+
+    primary = primary_key.casefold()
     for root, siblings in children.items():
-        if root not in nodes:
+        if root not in nodes or name(root).casefold().startswith("lihui_"):
             continue
         hit = next((k for k in siblings if name(k).lower() == "hitarea"), None)
         if hit is None:
             continue
         frame = rect(root)
-        candidates = [k for k in siblings if name(k).lower().startswith("lihui_")
-                      or name(k).lower() == primary_key.lower()]
-        if not candidates:
-            continue
+        # Resolve nested graphics in the same frame as hitArea. Particle
+        # containers and their descendants never define the skeleton origin.
+        pending, seen = [(root, frame)], set()
+        ref, graphic, best = frame, {}, ()
+        while pending:
+            key, box = pending.pop()
+            label = name(key).casefold()
+            if key in seen or key == hit or label.startswith("lihui_"):
+                continue
+            seen.add(key)
+            component = graphics.get((key[0], nodes[key]["m_GameObject"]["m_PathID"]))
+            if component is not None or label == primary:
+                rank = (component is not None, label == primary,
+                        not re.search(r"[bt]\d*$", label), key != root)
+                if rank > best:
+                    ref, graphic, best = box, component or {}, rank
+            pending.extend((child, rect(child, box)) for child in children.get(key, []))
 
-        def rank(k):
-            x, y = rect(k, frame)
-            label = name(k).lower()
-            return label == "lihui_" + primary_key.lower(), label.startswith("lihui_"), abs(x[1] * y[1])
-
-        ref = rect(max(candidates, key=rank), frame)
-        if not all(a[2] for a in ref):
+        # SkeletonGraphic applies the layout scale to both the mesh and
+        # pivot offset, but referenceScale only to the mesh.
+        layout = number(graphic.get("layoutScale"), 1) or 1
+        scale = number(graphic.get("referenceScale"), 1) or 1
+        if graphic.get("layoutScaleMode") == 0:
+            layout = scale = 1
+        offset = graphic.get("pivotOffset")
+        if not isinstance(offset, dict):
+            offset = {}
+        axes = [(a[3] + a[2] * layout * number(offset.get(dim), 0), a[2] * layout * scale)
+                for dim, a in zip("xy", ref)]
+        if not all(factor for _, factor in axes):
             continue
         pending, seen, spots = [(hit, frame)], set(), []
         while pending:
@@ -366,20 +406,28 @@ def extract_spine_hotspots(env, primary_key):
             label = name(key)
             if label.lower() in ("", "range", "no", "hitarea", "mask"):
                 continue
-            x, y = [(a[0] - b[3]) / b[2] for a, b in zip(box, ref)]
-            w, h = [abs(a[1] * a[2] / b[2]) for a, b in zip(box, ref)]
+            x, y = [(a[0] - origin) / factor for a, (origin, factor) in zip(box, axes)]
+            w, h = [abs(a[1] * a[2] / factor) for a, (_, factor) in zip(box, axes)]
             if w > 1 and h > 1 and all(map(math.isfinite, (x, y, w, h))):
                 spots.append(dict(Name=label, X=x-w/2, Y=y-h/2, Width=w, Height=h))
         if spots:
-            return dict(SchemaVersion=1, Hotspots=sorted(spots, key=lambda row: row["Name"]))
+            return dict(SchemaVersion=2, Hotspots=sorted(spots, key=lambda row: row["Name"]))
     return None
 
 
 def save_spine_meta(env, target, stem, skip_existing):
     try:
-        meta = extract_spine_hotspots(env, stem)
         path = target / (safe_file(stem) + ".spine-meta.json")
-        if not meta or (skip_existing and path.exists()):
+        if skip_existing and path.is_file():
+            try:
+                existing = json.loads(path.read_text(encoding="utf-8-sig"))
+                version = existing.get("SchemaVersion") if isinstance(existing, dict) else None
+                if isinstance(version, int) and version >= 2:
+                    return False
+            except (ValueError, RecursionError):
+                pass
+        meta = extract_spine_hotspots(env, stem)
+        if not meta:
             return False
         target.mkdir(parents=True, exist_ok=True)
         with tempfile.NamedTemporaryFile(dir=target, delete=False) as stream:
