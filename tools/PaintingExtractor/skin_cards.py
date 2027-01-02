@@ -16,16 +16,16 @@ MAX_ICON = 2 * 1024 * 1024
 EXTENSIONS = ("", ".ys", ".ab", ".bundle", ".unity3d")
 
 
-def decode(raw):
+def decode(raw, size=2048):
     if raw.startswith(b"\x89PNG"):
         with Image.open(io.BytesIO(raw)) as image:
-            if max(image.size) <= 2048:
+            if max(image.size) <= size:
                 return image.convert("RGBA")
     if raw.startswith(b"Unity"):
         for obj in UnityPy.load(raw).objects:
             if obj.type.name == "Texture2D":
                 texture = obj.read()
-                if max(texture.m_Width, texture.m_Height) <= 2048:
+                if max(texture.m_Width, texture.m_Height) <= size:
                     return texture.image.convert("RGBA")
     return None
 
@@ -54,6 +54,8 @@ class Portraits:
         ).stdout
 
     def icon(self, folder, key):
+        limit = 32 * 1024 * 1024 if folder in ("bg", "newshipbg", "commonbg") else MAX_ICON
+        size = 4096 if limit > MAX_ICON else 2048
         if self.adb:
             # Updated bundles take precedence over the version shipped in the APK.
             path = f"{self.root}/{folder}/{key}"
@@ -62,12 +64,12 @@ class Portraits:
                 fallback = f"unzip -p '{self.apk}' 'assets/AssetBundles/{folder}/{key}.ys'"
             command = (f"if [ -f '{path}' ]; then cat '{path}'; "
                        f"elif [ -f '{path}.ys' ]; then cat '{path}.ys'; "
-                       f"else {fallback}; fi 2>/dev/null | head -c {MAX_ICON}")
-            return decode(self.remote(command))
+                       f"else {fallback}; fi 2>/dev/null | head -c {limit}")
+            return decode(self.remote(command), size)
         for suffix in EXTENSIONS + (".png",):
             path = Path(self.root, folder, key + suffix)
-            if path.is_file() and path.stat().st_size <= MAX_ICON:
-                return decode(path.read_bytes())
+            if path.is_file() and path.stat().st_size <= limit:
+                return decode(path.read_bytes(), size)
         return None
 
     def portrait(self, key):
@@ -177,9 +179,17 @@ if __name__ == "__main__":
             response = "-"
             try:
                 query = line.strip()
-                bg = re.fullmatch(r"bg:([0-9]{1,8})", query)
+                bg = re.fullmatch(r"bg:([A-Za-z0-9_-]{1,32})", query)
                 if bg:
-                    picture, shared = source.icon("bg", "star_level_bg_" + bg[1]), False
+                    picture, shared = None, False
+                    for folder, key in (("bg", "star_level_bg_" + bg[1]),
+                                        ("newshipbg", bg[1]), ("commonbg", bg[1])):
+                        try:
+                            picture = source.icon(folder, key)
+                        except (ValueError, OSError, RuntimeError):
+                            continue
+                        if picture is not None:
+                            break
                 else:
                     picture, shared = source.portrait(query)
                 if picture is not None:

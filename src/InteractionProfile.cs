@@ -66,8 +66,28 @@ namespace AzurLaneL2D
             if (FollowZone != null && FollowZone.Inactive) return RectangleF.Empty;
             var source = FollowZone ?? this;
             var rect = source.SourceBounds(model);
-            if (!rect.IsEmpty && !string.IsNullOrEmpty(source.Drawable)) rect.Offset(OffsetX, OffsetY);
+            if (!rect.IsEmpty && !string.IsNullOrEmpty(source.Drawable))
+            {
+                rect.Offset(OffsetX, OffsetY);
+                if (FollowZone != null)
+                    rect = new RectangleF(rect.X + (rect.Width - Width)/2, rect.Y + (rect.Height - Height)/2, Width, Height);
+            }
             return rect;
+        }
+
+        internal RectangleF CenteredBox(PreviewModel model, PointF target)
+        {
+            var box = Bounds(model);
+            if (box.Width <= 0 || box.Height <= 0) return RectangleF.Empty;
+            box.X = Math.Max(0, Math.Min(1 - box.Width, target.X - box.Width / 2));
+            box.Y = Math.Max(0, Math.Min(1 - box.Height, target.Y - box.Height / 2));
+            return box;
+        }
+
+        internal bool MoveCenter(PreviewModel model, PointF targetCenter, TouchZone follow)
+        {
+            var box = CenteredBox(model, targetCenter);
+            return !box.IsEmpty && Reposition(model, box, follow);
         }
 
         internal bool Reposition(PreviewModel model, RectangleF box, TouchZone follow)

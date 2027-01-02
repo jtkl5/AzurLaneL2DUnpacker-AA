@@ -1,122 +1,618 @@
 ﻿using System;
+using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
 using System.IO;
+using System.Linq;
+using System.Collections.Generic;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 
 namespace AzurLaneL2D
 {
-    // Keep a snapshot so an open preview never locks an exported PNG.
     internal sealed class PaintingPreview : Form
     {
-        readonly MemoryStream bytes;
-        readonly Image image;
-        readonly string name;
-        float zoom = 1;
-        PointF offset;
-        Point last;
+        private sealed class Stage : Panel
+        {
+            public Stage() { DoubleBuffered = true; ResizeRedraw = true; }
+        }
+
+        private readonly Stage canvas = new Stage { Dock=DockStyle.Fill, BackColor=PreviewTheme.StageLight };
+        private readonly FlowLayoutPanel bar = new FlowLayoutPanel { Dock=DockStyle.Top, WrapContents=false, AutoScroll=true };
+        private readonly Panel bottom = new Panel { Dock=DockStyle.Bottom };
+        private readonly Panel drawer = new Panel { Dock=DockStyle.Right, BackColor=PreviewTheme.DrawerBg, Visible=false };
+        private readonly FlowLayoutPanel faces = new FlowLayoutPanel { Dock=DockStyle.Top, AutoScroll=true };
+        private readonly ListBox library = new ListBox { Dock=DockStyle.Fill, BorderStyle=BorderStyle.None,
+            DrawMode=DrawMode.OwnerDrawFixed, IntegralHeight=false };
+        private readonly Label subtitle = Caption("", DockStyle.Fill);
+        private readonly Label status = Caption("", DockStyle.Left);
+        private readonly Label zoomLabel = Caption("", DockStyle.Right);
+        private readonly TogglePill touch = Pill("触摸",true), markers = Pill("触点",true), automatic = Pill("自动",false),
+            sound = Pill("语音",true), breath = Pill("呼吸",true);
+        private readonly DrawerButton voiceTab = new DrawerButton("语音"), editTab = new DrawerButton("触点编辑");
+        private readonly DrawerButton movePoint = new DrawerButton("移动触点",true), restore = new DrawerButton("恢复默认");
+        private readonly ComboBox spots = new LightComboBox { Font=UiTheme.F(9,FontStyle.Regular), DropDownStyle=ComboBoxStyle.DropDownList };
+        private readonly Panel voicePage = new Panel { Dock=DockStyle.Fill }, editPage = new Panel { Dock=DockStyle.Fill };
+        private readonly ContextMenuStrip backgrounds = new ContextMenuStrip();
+        private bool placing;
+        private bool EditMode { get { return drawer.Visible && editTab.Selected; } }
+        private PaintingSpot Selected { get { return spots.SelectedItem as PaintingSpot; } }
+        private RectangleF pending;
+        private Image backdrop;
+        private Bitmap coverImage;
+        private int backgroundVersion;
+        private static string backgroundFolder;
+        private readonly PreviewButton swap = new PreviewButton("switch","切换 EX",false);
+        private readonly Timer timer = new Timer { Interval=16 };
+        private readonly Stopwatch watch = Stopwatch.StartNew();
+        private readonly Random random = new Random();
+        private readonly VoicePlayer audio = new VoicePlayer();
+        private VoiceLibrary voices;
+        private StaticPaintingEngine engine, previous;
+        private double switched, pauseUntil, autoAt, speechAt, clearAt;
+        private float zoom = 1;
+        private Point offset, down, last;
+        private PaintingSpot pressed;
+        private bool moving, immersive, restoreDrawer;
+        private Rectangle savedBounds;
+        private FormBorderStyle savedStyle;
+        private FormWindowState savedWindow;
+        private readonly string original;
+        private static readonly Dictionary<string,string> variants = new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
+        private int Px(int value) { return PreviewTheme.Px(this,value); }
+        private double Now { get { return watch.Elapsed.TotalSeconds; } }
+
+        private static TogglePill Pill(string title, bool on)
+        {
+            return new TogglePill { Text=title, Checked=on, AccessibleName=title };
+        }
+
+        private static Label Caption(string title, DockStyle dock)
+        {
+            return new Label { Text=title, Dock=dock, ForeColor=PreviewTheme.InkPrimary, AutoEllipsis=true,
+                TextAlign=ContentAlignment.MiddleLeft, Font=UiTheme.F(9,FontStyle.Bold), UseMnemonic=false };
+        }
 
         public PaintingPreview(ModelInfo model, Rectangle area)
         {
             AppBrand.ApplyWindowIcon(this);
-            name = string.IsNullOrEmpty(model.DisplayName) ? model.AssetName : model.DisplayName;
+            original = model.TextureFirstPath;
+            string remembered;
+            engine = new StaticPaintingEngine(variants.TryGetValue(original, out remembered) && File.Exists(remembered) ? remembered : original);
+            Text = string.IsNullOrWhiteSpace(model.DisplayName) ? model.AssetName : model.DisplayName;
             StartPosition = FormStartPosition.Manual;
-            MinimumSize = new Size(360, 260);
-            Size = new Size(Math.Min(980, area.Width), Math.Min(760, area.Height));
-            Location = new Point(area.Left + (area.Width - Width) / 2, area.Top + (area.Height - Height) / 2);
-            BackColor = UiTheme.Header;
-            DoubleBuffered = true;
-            ResizeRedraw = true;
-            bytes = new MemoryStream(File.ReadAllBytes(model.TextureFirstPath), false);
+            MinimumSize = new Size(Px(660),Px(400));
+            Size = new Size(Math.Min(Px(1360),area.Width),Math.Min(Px(820),area.Height));
+            Location = new Point(area.Left+(area.Width-Width)/2, area.Top+(area.Height-Height)/2);
+            BackColor = PreviewTheme.BarBg;
+            Controls.AddRange(new Control[] { canvas, drawer, bottom, bar });
+            bar.Height=Px(62);
+            bar.Padding=new Padding(Px(14),Px(12),0,0);
+            var badge=Caption("静态立绘",DockStyle.None);
+            badge.ForeColor=PreviewTheme.Teal;
+            badge.BackColor=PreviewTheme.BarSub;
+            badge.TextAlign=ContentAlignment.MiddleCenter;
+            var name=Caption(Text,DockStyle.None);
+            var fullscreen=new PreviewButton("fullscreen","沉浸全屏",true);
+            var options=new DrawerButton("语音与互动");
+            var theme=new PreviewButton("background","背景",false);
+            AddTop(badge,76);
+            AddTop(name,160);
+            foreach (var item in new[] { touch,markers,automatic,sound,breath }) AddTop(item,68);
+            AddTop(swap,108);
+            AddTop(fullscreen,116);
+            AddTop(options,124);
+            AddTop(theme,86);
+            SetupMenus(theme);
+            bar.Resize+=delegate { name.Width=Math.Max(Px(80),bar.Width-Px(engine.Pair==null?865:980)); };
+            options.Click+=delegate { drawer.Visible=!drawer.Visible; options.Selected=drawer.Visible; };
+            fullscreen.Click+=delegate { Fullscreen(); };
+            swap.Click+=delegate { SwitchVariant(); };
+            sound.CheckedChanged+=delegate { if(!sound.Checked) audio.Dispose(); };
+            automatic.CheckedChanged+=delegate { Schedule(); };
+            drawer.Width=Px(294);
+            drawer.Padding=new Padding(Px(14));
+            var heading=Caption("表情快选",DockStyle.Top);
+            heading.Height=Px(32);
+            var listTitle=Caption("语音与台词",DockStyle.Top);
+            listTitle.Height=Px(40);
+            faces.Height=Px(80);
+            library.Font=UiTheme.F(9,FontStyle.Regular);
+            library.ItemHeight=Px(52);
+            library.DrawItem+=DrawLine;
+            library.MouseClick+=delegate(object sender, MouseEventArgs e) {
+                int index=library.IndexFromPoint(e.Location);
+                if(index>=0) Speak((string)library.Items[index],true);
+            };
+            voicePage.Controls.AddRange(new Control[] { library,listTitle,faces,heading });
+            SetupEditor();
+            bottom.Height=Px(54);
+            bottom.Padding=new Padding(Px(16),Px(10),Px(16),Px(10));
+            status.Width=Px(154);
+            status.ForeColor=PreviewTheme.Accent;
+            zoomLabel.Width=Px(76);
+            zoomLabel.TextAlign=ContentAlignment.MiddleCenter;
+            var fit=new PreviewButton("fit","适应",false) { Dock=DockStyle.Right, Width=Px(86) };
+            fit.Click+=delegate { Fit(); };
+            bottom.Controls.AddRange(new Control[] { subtitle,status,zoomLabel,fit });
+            canvas.Paint+=PaintStage;
+            canvas.MouseDown+=Press;
+            canvas.MouseMove+=MovePointer;
+            canvas.MouseUp+=Release;
+            canvas.MouseWheel+=Wheel;
+            canvas.MouseDoubleClick+=delegate { if(!EditMode) Fit(); };
+            canvas.MouseEnter+=delegate { canvas.Focus(); };
+            canvas.MouseCaptureChanged+=delegate { if(!canvas.Capture) { moving=false; pressed=null; pending=RectangleF.Empty; } };
+            RefreshFaces();
+            RefreshLibrary();
+            Shown+=delegate { LoadVoices(); LoadBackground(true); };
+            timer.Tick+=delegate { TickFrame(); };
+            Schedule();
+            timer.Start();
+        }
+
+        private void SetupEditor()
+        {
+            var tabs=new TableLayoutPanel { Dock=DockStyle.Top, Height=Px(46), ColumnCount=2, RowCount=1 };
+            foreach(var tab in new[] { voiceTab,editTab })
+            {
+                tabs.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,50));
+                tab.Dock=DockStyle.Fill;
+                tab.Margin=new Padding(Px(2),0,Px(2),Px(10));
+                tabs.Controls.Add(tab);
+            }
+            drawer.Controls.AddRange(new Control[] { voicePage,editPage,tabs });
+            var card=new Panel { Dock=DockStyle.Top, Height=Px(210), BackColor=Color.White };
+            editPage.Controls.Add(card);
+            var title=Caption("编辑触点",DockStyle.None);
+            title.SetBounds(Px(12),Px(10),Px(220),Px(24));
+            spots.SetBounds(Px(12),Px(42),Px(240),Px(32));
+            movePoint.SetBounds(Px(12),Px(84),Px(116),Px(34));
+            restore.SetBounds(Px(136),Px(84),Px(116),Px(34));
+            var hint=new Label { Text="编辑模式下点击画布仅选中或移动触点，不触发互动。\n修改会自动保存到当前皮肤。",
+                ForeColor=PreviewTheme.InkSecondary, Font=UiTheme.F(8.5f,FontStyle.Regular) };
+            hint.SetBounds(Px(12),Px(132),Px(240),Px(72));
+            card.Controls.AddRange(new Control[] { title,spots,movePoint,restore,hint });
+            editTab.Click+=delegate { SelectPage(true); };
+            voiceTab.Click+=delegate { SelectPage(false); };
+            drawer.VisibleChanged+=delegate { SelectPage(editTab.Selected); };
+            spots.SelectedIndexChanged+=delegate { if(placing) SetMoving(false); };
+            movePoint.Click+=delegate { SetMoving(!placing); };
+            restore.Click+=delegate {
+                SetMoving(false);
+                try { engine.RestorePositions(); }
+                catch(Exception error) { subtitle.Text=error.Message; }
+            };
+            SelectPage(false);
+        }
+
+        private void SelectPage(bool editing)
+        {
+            editTab.Selected=editPage.Visible=editing;
+            voiceTab.Selected=voicePage.Visible=!editing;
+            if(editing) markers.Checked=true;
+            SetMoving(false);
+        }
+
+        private void SetMoving(bool enabled)
+        {
+            if(canvas.Capture) canvas.Capture=false;
+            placing=enabled && EditMode && Selected!=null;
+            canvas.Cursor=placing ? Cursors.SizeAll : Cursors.Hand;
+            movePoint.Text=placing ? "完成移动" : "移动触点";
+            canvas.Invalidate();
+        }
+
+        private void SetupMenus(Control theme)
+        {
+            backgrounds.Items.Add("加载原版背景",null,delegate { LoadBackground(false); });
+            backgrounds.Items.Add("按编号匹配本地背景目录…",null,delegate {
+                using(var dialog=new FolderBrowserDialog { SelectedPath=backgroundFolder ?? "" })
+                {
+                    if(dialog.ShowDialog(this)!=DialogResult.OK) return;
+                    backgroundFolder=dialog.SelectedPath;
+                    LoadBackground(false);
+                }
+            });
+            backgrounds.Items.Add("选择本地图片背景…",null,delegate {
+                using(var dialog=new OpenFileDialog { Filter="图片|*.png;*.jpg;*.jpeg;*.bmp" })
+                    if(dialog.ShowDialog(this)==DialogResult.OK) LoadBackground(false,dialog.FileName);
+            });
+            backgrounds.Items.Add("切换深浅底色并清除背景",null,delegate {
+                ++backgroundVersion;
+                SetBackdrop(null);
+                canvas.BackColor=canvas.BackColor==PreviewTheme.StageDark ? PreviewTheme.StageLight : PreviewTheme.StageDark;
+            });
+            theme.Click+=delegate { backgrounds.Show(theme,0,theme.Height); };
+        }
+
+        private void SetBackdrop(Image image)
+        {
+            if(backdrop!=null) backdrop.Dispose();
+            if(coverImage!=null) coverImage.Dispose();
+            coverImage=null;
+            backdrop=image;
+            canvas.Invalidate();
+        }
+
+        private async void LoadBackground(bool quiet, string file=null)
+        {
+            int version=++backgroundVersion;
+            string key=engine.Key, folder=backgroundFolder;
             try
             {
-                image = Image.FromStream(bytes, false, true);
-                UpdateView();
+                var image=await Task.Run<Image>(delegate {
+                    if(file!=null) using(var local=Image.FromFile(file)) return new Bitmap(local);
+                    var config=AppConfig.Load();
+                    using(var choice=quiet ? LivePreviewForm.FindBackground(key,config.GalleryData,null,folder)
+                        : LivePreviewForm.ReadBackground(key,config,folder))
+                    {
+                        if(choice.Still==null) throw new InvalidDataException("未找到静态背景。");
+                        var result=choice.Still;
+                        choice.Still=null;
+                        return result;
+                    }
+                });
+                if(IsDisposed || Disposing || version!=backgroundVersion) image.Dispose();
+                else SetBackdrop(image);
             }
-            catch { Dispose(); throw; }
+            catch(Exception error)
+            {
+                if(!quiet && !IsDisposed && version==backgroundVersion) subtitle.Text=error.Message;
+            }
         }
 
-        float Fit
+        private void AddTop(Control c, int width)
         {
-            get { return Math.Min(1f, Math.Min((float)ClientSize.Width / image.Width,
-                                                (float)ClientSize.Height / image.Height)); }
+            c.Size=new Size(Px(width),Px(32));
+            c.Margin=new Padding(Px(3),0,Px(3),0);
+            bar.Controls.Add(c);
         }
 
-        void UpdateView()
+        private void RefreshFaces()
         {
-            if (image == null || ClientSize.Width <= 0 || ClientSize.Height <= 0) return;
-            float scale = Fit * zoom;
-            float x = Math.Max(0, (image.Width * scale - ClientSize.Width) / 2);
-            float y = Math.Max(0, (image.Height * scale - ClientSize.Height) / 2);
-            offset.X = Math.Max(-x, Math.Min(x, offset.X));
-            offset.Y = Math.Max(-y, Math.Min(y, offset.Y));
-            Cursor = x > 0 || y > 0 ? Cursors.Hand : Cursors.Default;
-            Text = string.Format("{0}  ·  {1} × {2}  ·  {3:0}%     滚轮缩放   拖动平移   双击复位   Esc 关闭",
-                name, image.Width, image.Height, scale * 100);
-            Invalidate();
+            while(faces.Controls.Count>0) faces.Controls[0].Dispose();
+            swap.Visible=engine.Pair!=null;
+            swap.Text=Path.GetFileNameWithoutExtension(engine.FileName).EndsWith("_ex",StringComparison.OrdinalIgnoreCase) ? "切回常态" : "切换 EX";
+            spots.Items.Clear();
+            spots.Items.AddRange(engine.Spots.ToArray());
+            if(spots.Items.Count>0) spots.SelectedIndex=0;
+            foreach(string id in new[] { "" }.Concat(engine.Faces.Keys.OrderBy(k=>k)))
+            {
+                var item=new DrawerButton(id=="" ? "默认" : id) { Width=Px(id=="" ? 68 : 46), Height=Px(30) };
+                item.Click+=delegate {
+                    try { engine.Select(id=="" ? engine.Default : id, id!="",Now); }
+                    catch(Exception error) { subtitle.Text=error.Message; }
+                };
+                faces.Controls.Add(item);
+            }
         }
 
-        protected override void OnPaint(PaintEventArgs e)
+        private async void LoadVoices()
         {
-            base.OnPaint(e);
-            float scale = Fit * zoom;
-            if (scale <= 0) return;
-            float w = image.Width * scale, h = image.Height * scale;
-            e.Graphics.InterpolationMode = scale < 1 ? InterpolationMode.HighQualityBilinear : InterpolationMode.Bilinear;
-            e.Graphics.DrawImage(image, (ClientSize.Width - w) / 2 + offset.X,
-                (ClientSize.Height - h) / 2 + offset.Y, w, h);
+            string path=engine.VoicePath;
+            try
+            {
+                var loaded=await Task.Run(()=>VoiceLibrary.Load(path,null,null,false));
+                if(IsDisposed || Disposing) return;
+                voices=loaded;
+                voices.Oath=VoiceSource.IsOathed(path);
+                RefreshLibrary();
+            }
+            catch(Exception) { if(!IsDisposed && clearAt==0) subtitle.Text="未找到语音包 · 可预览台词与表情"; }
         }
 
-        protected override void OnResize(EventArgs e)
+        private readonly Dictionary<string,string> lines = new Dictionary<string,string>();
+        private void RefreshLibrary()
         {
-            base.OnResize(e);
-            UpdateView();
+            library.Items.Clear();
+            lines.Clear();
+            string path=engine.VoicePath;
+            string suffix=VoiceSource.Suffix(path);
+            foreach(string cue in new[] { "touch_head","touch_2","touch_1" }.Concat(VoiceSource.PaintingCues(path)))
+            {
+                string file=(voices==null ? null : voices.Match(cue,null)) ?? cue+suffix;
+                string line=VoiceSource.Subtitle(path,file);
+                if(string.IsNullOrWhiteSpace(line) && suffix!="" && file==cue+suffix)
+                {
+                    file=cue;
+                    line=VoiceSource.Subtitle(path,file);
+                }
+                if(!string.IsNullOrWhiteSpace(line) && VoiceSource.IsVoiceEntry(file,line)) lines[file]=line;
+            }
+            if(voices!=null)
+                foreach(string cue in voices.Files.Keys.OrderBy(k=>k))
+                {
+                    if(lines.ContainsKey(cue)) continue;
+                    string line=VoiceSource.Subtitle(path,cue) ?? "";
+                    if(VoiceSource.IsVoiceEntry(cue,line)) lines[cue]=line;
+                }
+            library.Items.AddRange(lines.Keys.ToArray());
         }
 
-        protected override void OnMouseWheel(MouseEventArgs e)
+        private void DrawLine(object sender, DrawItemEventArgs e)
         {
-            if (Fit <= 0) return;
-            float next = Math.Max(1f, Math.Min(Math.Max(8f, 1f / Fit), zoom * (float)Math.Pow(1.2, e.Delta / 120.0)));
-            float ratio = next / zoom;
-            offset.X = offset.X * ratio + (e.X - ClientSize.Width / 2f) * (1 - ratio);
-            offset.Y = offset.Y * ratio + (e.Y - ClientSize.Height / 2f) * (1 - ratio);
-            zoom = next;
-            UpdateView();
+            if(e.Index<0) return;
+            string cue=(string)library.Items[e.Index];
+            var box=e.Bounds;
+            using(var brush=new SolidBrush(e.Index==library.SelectedIndex ? PreviewTheme.AccentSoft : Color.White))
+                e.Graphics.FillRectangle(brush,box);
+            box.Inflate(-Px(10),0);
+            box.Height/=2;
+            TextRenderer.DrawText(e.Graphics,"▶  "+VoiceSource.VoiceTitle(cue),library.Font,box,PreviewTheme.Accent,PreviewTheme.LabelFlags);
+            box.Y+=box.Height;
+            TextRenderer.DrawText(e.Graphics,lines[cue],library.Font,box,PreviewTheme.InkSecondary,PreviewTheme.LabelFlags);
+            e.Graphics.DrawLine(Pens.AliceBlue,box.Left,box.Bottom-1,box.Right,box.Bottom-1);
         }
 
-        protected override void OnMouseDown(MouseEventArgs e)
+        private void Schedule() { autoAt=Now+random.Next(18,27); }
+        private void Speak(string action, bool exact)
         {
-            if (e.Button == MouseButtons.Left) { last = e.Location; Capture = true; }
+            Schedule();
+            audio.Dispose();
+            string file=voices==null ? null : voices.Match(action,exact ? action : null);
+            string cue=file ?? (exact ? action : VoiceLibrary.CueName(action)+VoiceSource.Suffix(engine.VoicePath));
+            string text=VoiceSource.Subtitle(engine.VoicePath,cue);
+            if(string.IsNullOrEmpty(text) && !exact) text=VoiceSource.Subtitle(engine.VoicePath,VoiceLibrary.CueName(action));
+            subtitle.Text=string.IsNullOrEmpty(text) ? cue : text;
+            library.SelectedItem=cue;
+            double length=Math.Max(2.5,subtitle.Text.Length/5.0);
+            try
+            {
+                if(sound.Checked && file!=null)
+                {
+                    audio.Open(file,voices.Files[file],0);
+                    audio.Sync(0,true,true);
+                    length=audio.EndTime;
+                }
+            }
+            catch(Exception) { audio.Dispose(); }
+            speechAt=Now;
+            clearAt=speechAt+length+1.5;
+            try { engine.Speak(cue,voices!=null && voices.Oath,speechAt,length); }
+            catch(Exception error) { subtitle.Text=error.Message; }
         }
 
-        protected override void OnMouseMove(MouseEventArgs e)
+        private void TickFrame()
         {
-            if (!Capture || e.Button != MouseButtons.Left) return;
-            offset.X += e.X - last.X;
-            offset.Y += e.Y - last.Y;
-            last = e.Location;
-            UpdateView();
+            double now=Now;
+            if(audio.Cue!=null)
+            {
+                try { audio.Sync(now-speechAt,true,false); if(now-speechAt>=audio.EndTime) audio.Dispose(); }
+                catch(Exception) { audio.Dispose(); }
+            }
+            if(clearAt>0 && now>=clearAt) { subtitle.Text=""; clearAt=0; }
+            if(automatic.Checked && now>=autoAt && !canvas.Capture && !EditMode)
+            {
+                var choices=lines.Keys.Where(k=>k.StartsWith("main_")).ToArray();
+                if(choices.Length>0) Speak(choices[random.Next(choices.Length)],true);
+                else Speak("touch",false);
+            }
+            if(previous!=null && now-switched>.25) { previous.Dispose(); previous=null; }
+            engine.Alpha(now);
+            status.Text=(engine.Locked ? "已锁定  " : "表情  ")+(engine.Current=="" ? "默认" : engine.Current);
+            if(WindowState!=FormWindowState.Minimized)
+            {
+                timer.Stop();
+                try { canvas.Refresh(); }
+                finally { if (!IsDisposed && !Disposing) timer.Start(); }
+            }
         }
 
-        protected override void OnMouseDoubleClick(MouseEventArgs e)
+        private void SwitchVariant()
         {
-            if (e.Button != MouseButtons.Left) return;
-            zoom = 1;
-            UpdateView();
+            if(engine.Pair==null) return;
+            try
+            {
+                var next=new StaticPaintingEngine(engine.Pair);
+                if(previous!=null) previous.Dispose();
+                previous=engine;
+                engine=next;
+                switched=Now;
+                variants[original]=engine.FileName;
+                RefreshFaces();
+                Schedule();
+            }
+            catch(Exception error) { subtitle.Text=error.Message; }
         }
 
-        protected override void OnKeyDown(KeyEventArgs e)
+        private RectangleF Frame(StaticPaintingEngine item, double now)
         {
-            if (e.KeyCode == Keys.Escape) Close();
-            else base.OnKeyDown(e);
+            float scale=Math.Min((float)canvas.Width/item.Image.Width,(float)canvas.Height/item.Image.Height)*zoom;
+            float wave=breath.Checked && !EditMode && !canvas.Capture && now>=pauseUntil ? StaticPaintingEngine.Breath(now) : 0;
+            float w=item.Image.Width*scale, h=item.Image.Height*scale;
+            float delta=h*wave*.003f;
+            return new RectangleF((canvas.Width-w)/2+offset.X,(canvas.Height-h)/2+offset.Y-delta+item.Shake(now),w,h+delta);
+        }
+
+        private static RectangleF Map(RectangleF frame, RectangleF box)
+        {
+            return new RectangleF(frame.X+box.X*frame.Width,frame.Y+box.Y*frame.Height,box.Width*frame.Width,box.Height*frame.Height);
+        }
+
+        private static void Draw(Graphics g, Bitmap image, RectangleF box, float alpha)
+        {
+            if(alpha<=0) return;
+            if(alpha>=1) { g.DrawImage(image,box); return; }
+            using(var attr=new ImageAttributes())
+            {
+                attr.SetColorMatrix(new ColorMatrix { Matrix33=alpha });
+                g.DrawImage(image,Rectangle.Round(box),0,0,image.Width,image.Height,GraphicsUnit.Pixel,attr);
+            }
+        }
+
+        private void PaintStage(object sender, PaintEventArgs e)
+        {
+            double now=Now;
+            var g=e.Graphics;
+            if(backdrop!=null && canvas.Width>0 && canvas.Height>0)
+            {
+                if(coverImage==null || coverImage.Size!=canvas.ClientSize)
+                {
+                    if(coverImage!=null) coverImage.Dispose();
+                    coverImage=new Bitmap(canvas.Width,canvas.Height,PixelFormat.Format32bppPArgb);
+                    float cover=Math.Max((float)canvas.Width/backdrop.Width,(float)canvas.Height/backdrop.Height);
+                    float bw=cover*backdrop.Width, bh=cover*backdrop.Height;
+                    using(var bg=Graphics.FromImage(coverImage))
+                    {
+                        bg.InterpolationMode=InterpolationMode.HighQualityBicubic;
+                        bg.PixelOffsetMode=PixelOffsetMode.HighQuality;
+                        bg.DrawImage(backdrop,(canvas.Width-bw)/2,(canvas.Height-bh)/2,bw,bh);
+                    }
+                }
+                g.DrawImageUnscaled(coverImage,0,0);
+            }
+            g.InterpolationMode=InterpolationMode.Bilinear;
+            var frame=Frame(engine,now);
+            float fade=previous==null ? 1 : Math.Min(1,(float)((now-switched)/.24));
+            if(previous!=null) Draw(g,previous.Preview((int)frame.Width),Frame(previous,now),1-fade);
+            float alpha=engine.Alpha(now);
+            if(engine.Face==null || engine.Patch || alpha<1) Draw(g,engine.Preview((int)frame.Width),frame,fade);
+            if(engine.Face!=null)
+            {
+                var rect=engine.FaceRect;
+                float w=engine.Image.Width,h=engine.Image.Height;
+                Draw(g,engine.Face,engine.Patch ? Map(frame,new RectangleF(rect.X/w,rect.Y/h,rect.Width/w,rect.Height/h)) : frame,alpha*fade);
+            }
+            zoomLabel.Text=(frame.Width/engine.Image.Width).ToString("P0");
+            if(!markers.Checked && !EditMode) return;
+            g.SmoothingMode=SmoothingMode.AntiAlias;
+            foreach(var z in engine.Spots)
+            {
+                bool selected=EditMode && z==Selected;
+                var box=Map(frame,selected && !pending.IsEmpty ? pending : z.Box);
+                int r=Px(13),x=(int)(box.X+box.Width/2),y=(int)(box.Y+box.Height/2);
+                var badge=new Rectangle(x-r,y-r,2*r,2*r);
+                using(var brush=new SolidBrush(Color.FromArgb(240,selected ? Color.Goldenrod : z.Id=="Drag" ? PreviewTheme.Teal : PreviewTheme.Accent)))
+                    g.FillEllipse(brush,badge);
+                using(var pen=new Pen(Color.White,2)) g.DrawEllipse(pen,badge);
+                TextRenderer.DrawText(g,z.Id=="Drag" ? "+" : "●",status.Font,badge,Color.White,
+                    TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter);
+                var label=new Rectangle(x+r+Px(5),y-Px(11),Px(76),Px(22));
+                PreviewTheme.Box(g,label,Px(10),Color.FromArgb(225,Color.White),PreviewTheme.AccentBorder,1);
+                TextRenderer.DrawText(g,z.Name,status.Font,label,PreviewTheme.InkPrimary,
+                    TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter);
+            }
+        }
+
+        private void Press(object sender, MouseEventArgs e)
+        {
+            if(e.Button!=MouseButtons.Left && e.Button!=MouseButtons.Right) return;
+            Schedule();
+            last=down=e.Location;
+            var frame=Frame(engine,Now);
+            pressed=null;
+            if(e.Button==MouseButtons.Left && (touch.Checked || EditMode))
+            {
+                if(EditMode && placing) pressed=Selected;
+                else
+                {
+                    if(EditMode)
+                        pressed=engine.Spots.FirstOrDefault(z=>Math.Abs(frame.X+frame.Width*(z.X+z.Width/2)-e.X)<=Px(13)
+                            && Math.Abs(frame.Y+frame.Height*(z.Y+z.Height/2)-e.Y)<=Px(13));
+                    if(pressed==null) pressed=engine.Spots.OrderBy(z=>z.Id=="Drag"?0:1)
+                        .FirstOrDefault(z=>Map(frame,z.Box).Contains(e.Location));
+                    if(EditMode && pressed!=null) spots.SelectedItem=pressed;
+                }
+            }
+            moving=false;
+            canvas.Capture=true;
+            if(placing && pressed!=null) PreviewPoint(e.Location);
+        }
+
+        private void PreviewPoint(Point point)
+        {
+            var frame=Frame(engine,Now);
+            pending=pressed.At((point.X-frame.X)/frame.Width,(point.Y-frame.Y)/frame.Height);
+            canvas.Invalidate();
+        }
+
+        private void MovePointer(object sender, MouseEventArgs e)
+        {
+            if(!canvas.Capture) return;
+            moving|=Math.Abs(e.X-down.X)+Math.Abs(e.Y-down.Y)>Px(5);
+            if(EditMode && pressed!=null)
+            {
+                if(placing || moving) PreviewPoint(e.Location);
+                return;
+            }
+            if(!moving || (pressed!=null && pressed.Id=="Drag")) return;
+            offset.Offset(e.X-last.X,e.Y-last.Y);
+            last=e.Location;
+        }
+
+        private void Release(object sender, MouseEventArgs e)
+        {
+            if(!canvas.Capture) return;
+            var target=pressed;
+            bool moved=moving || Math.Abs(e.X-down.X)+Math.Abs(e.Y-down.Y)>Px(5);
+            if(EditMode && target!=null && (placing || moved))
+            {
+                PreviewPoint(e.Location);
+                var old=target.Box;
+                target.X=pending.X;
+                target.Y=pending.Y;
+                try { engine.SavePositions(); }
+                catch(Exception error) { target.X=old.X; target.Y=old.Y; subtitle.Text=error.Message; }
+                SetMoving(false);
+            }
+            canvas.Capture=false;
+            pauseUntil=Now+.4;
+            if(EditMode || target==null) return;
+            if(target.Id=="Drag") SwitchVariant();
+            else if(!moved) Speak(engine.Voice(target.Id),false);
+        }
+
+        private void Fit() { offset=Point.Empty; zoom=1; }
+        private void Wheel(object sender, MouseEventArgs e)
+        {
+            float next=Math.Max(.25f,Math.Min(10,zoom*(float)Math.Pow(1.2,e.Delta/120.0)));
+            float ratio=next/zoom;
+            offset=new Point((int)(offset.X*ratio+(e.X-canvas.Width/2)*(1-ratio)),
+                (int)(offset.Y*ratio+(e.Y-canvas.Height/2)*(1-ratio)));
+            zoom=next;
+            pauseUntil=Now+.5;
+        }
+
+        private void Fullscreen()
+        {
+            immersive=!immersive;
+            if(immersive)
+            {
+                restoreDrawer=drawer.Visible;
+                savedStyle=FormBorderStyle;
+                savedWindow=WindowState;
+                savedBounds=WindowState==FormWindowState.Normal ? Bounds : RestoreBounds;
+                WindowState=FormWindowState.Normal;
+                FormBorderStyle=FormBorderStyle.None;
+                Bounds=Screen.FromControl(this).Bounds;
+            }
+            else { FormBorderStyle=savedStyle; Bounds=savedBounds; WindowState=savedWindow; }
+            bar.Visible=bottom.Visible=!immersive;
+            drawer.Visible=!immersive && restoreDrawer;
+        }
+
+        protected override bool ProcessCmdKey(ref Message msg, Keys key)
+        {
+            if(key==Keys.F11 || (key==Keys.Escape && immersive)) { Fullscreen(); return true; }
+            if(key==Keys.Escape) { Close(); return true; }
+            if(key==Keys.Home) { Fit(); return true; }
+            return base.ProcessCmdKey(ref msg,key);
         }
 
         protected override void Dispose(bool disposing)
         {
-            if (disposing)
+            if(disposing)
             {
-                if (image != null) image.Dispose();
-                if (bytes != null) bytes.Dispose();
+                timer.Dispose();
+                ++backgroundVersion;
+                if(backdrop!=null) backdrop.Dispose();
+                if(coverImage!=null) coverImage.Dispose();
+                backgrounds.Dispose();
+                audio.Dispose();
+                if(engine!=null) engine.Dispose();
+                if(previous!=null) previous.Dispose();
             }
             base.Dispose(disposing);
         }

@@ -13,7 +13,7 @@ $root = Split-Path $PSScriptRoot -Parent
 $data = if ($OutputDir) { [IO.Path]::GetFullPath($OutputDir) } else { Join-Path $root 'data' }
 $extract = Join-Path $root 'tools\PaintingExtractor'
 if (!$Python) { $Python = "$root\tools\PaintingRuntime\python.exe" }
-$files = @('skin-catalog.json','live-catalog.json','spine-catalog.json','names.json','voice-map.json','ship_skin_words.json',
+$files = @('skin-catalog.json','live-catalog.json','spine-catalog.json','expression-catalog.json','names.json','voice-map.json','ship_skin_words.json',
     'voice-map-extra.json','voice-lines-extra.json','oath-lines.json')
 if ($IncludeWikiTags) { '可选来源：碧蓝航线 WIKI https://wiki.biligame.com/blhx/首页 · 各页编者 · CC BY-NC-SA 3.0（另有声明和游戏素材除外）。仅在本机生成。' }
 if ($CheckOnly) {
@@ -40,7 +40,7 @@ try {
     if ($LocalCN) { $cn = (Resolve-Path -LiteralPath $LocalCN).Path }
     else { $cn = Join-Path $work 'CN' }
     $tables = @('sharecfgdata/ship_skin_template','sharecfgdata/ship_data_statistics','sharecfgdata/shop_template',
-        'sharecfgdata/ship_skin_words','sharecfg/ship_l2d','sharecfg/ship_l2d_tips','sharecfg/ship_skin_words_extra','view/ship/spinepaintingconst')
+        'sharecfgdata/ship_skin_words','sharecfg/ship_l2d','sharecfg/ship_l2d_tips','sharecfg/ship_skin_words_extra','view/ship/spinepaintingconst','sharecfg/ship_skin_expression','sharecfg/ship_skin_expression_ex')
     foreach ($table in $tables) {
         $path = Join-Path $cn "$table.lua"
         if (!$LocalCN) {
@@ -49,7 +49,12 @@ try {
             Write-Output $url
             Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $path -TimeoutSec 120
         }
-        if ($LocalCN -and $table -eq 'view/ship/spinepaintingconst' -and !(Test-Path -LiteralPath $path)) {
+        if ($LocalCN -and $table -like 'sharecfg/ship_skin_expression*' -and !(Test-Path -LiteralPath $path)) {
+        Write-Warning "Missing optional table $table"
+        if ($table -eq 'sharecfg/ship_skin_expression') { $files = @($files | Where-Object { $_ -ne 'expression-catalog.json' }) }
+        continue
+    }
+    if ($LocalCN -and $table -eq 'view/ship/spinepaintingconst' -and !(Test-Path -LiteralPath $path)) {
             Write-Warning '缺少 Spine 互动表，保留已有配置。'
             $files = @($files | Where-Object { $_ -ne 'spine-catalog.json' })
             continue
@@ -63,6 +68,9 @@ try {
     $origin = if ($LocalCN) { 'Lua local' } else { "AzurLaneTools/AzurLaneLuaScripts@$Revision" }
     $prior = if ($OutputDir -and (Test-Path -LiteralPath "$root\data\live-catalog.json")) { "$root\data\live-catalog.json" } else { "$data\live-catalog.json" }
     Invoke-Generator "$extract\live_catalog.py" "$stage\live-catalog.json" $cn --baseline $prior --source $origin --compare "$data\live-catalog-fallback.json"
+    if ('expression-catalog.json' -in $files) {
+        Invoke-Generator "$extract\expression_catalog.py" "$stage\expression-catalog.json" $cn --source $origin
+    }
     if ('spine-catalog.json' -in $files) {
         Invoke-Generator "$extract\spine_catalog.py" "$stage\spine-catalog.json" $cn --source $origin
     }
@@ -105,7 +113,7 @@ Path(sys.argv[3]).write_text(json.dumps(names, ensure_ascii=False, sort_keys=Tru
     }
     # Never replace local imports or hand-maintained data.
     foreach ($file in ($files + 'catalog-audit.json')) {
-        if ($Refresh -and $file -in 'names.json','live-catalog.json','spine-catalog.json','skin-catalog.json','catalog-audit.json' -and
+        if ($Refresh -and $file -in 'names.json','live-catalog.json','spine-catalog.json','expression-catalog.json','skin-catalog.json','catalog-audit.json' -and
             (Test-Path -LiteralPath "$data\$file")) {
             [IO.File]::Replace("$stage\$file","$data\$file","$work\old-$file")
             continue

@@ -515,6 +515,8 @@ namespace AzurLaneL2D
         public string NameInJson { get; set; }
         public string SearchText { get; set; }
 
+        internal bool PaintingInteraction;
+        internal string DetailKind { get { return PaintingInteraction ? KindLabel + " · 含表情/互动" : KindLabel; } }
         public string KindLabel
         {
             get
@@ -962,11 +964,19 @@ namespace AzurLaneL2D
             string dir = Path.Combine(root, "PaintingOutput");
             if (!Directory.Exists(dir)) return;
             List<string> files = CollectFiles(dir, "*.png");
+            var variations = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string png in files)
+            {
+                var match = FaceNameRegex.Match(Path.GetFileNameWithoutExtension(png));
+                if (match.Success) variations.Add(Path.Combine(Path.GetDirectoryName(png), match.Groups["base"].Value));
+            }
             foreach (string file in files)
             {
                 try
                 {
                     string fileName = Path.GetFileNameWithoutExtension(file);
+                    if (Path.GetDirectoryName(file).Substring(dir.Length).Split(Path.DirectorySeparatorChar)
+                        .Any(part => part.EndsWith("_faces", StringComparison.OrdinalIgnoreCase))) continue;
                     if (AppUtil.HiddenSkin(fileName)) continue;
                     Match m = FaceNameRegex.Match(fileName);
                     bool isFace = m.Success;
@@ -984,6 +994,8 @@ namespace AzurLaneL2D
                     ModelInfo info = new ModelInfo();
                     info.AssetName = fileName;
                     info.Kind = isFace ? "face" : "static";
+                    info.PaintingInteraction = !isFace && (File.Exists(Path.ChangeExtension(file, ".painting-meta.json")) ||
+                        variations.Contains(Path.Combine(Path.GetDirectoryName(file), fileName)));
                     info.DisplayName = display;
                     info.DisplayApproximate = approximate;
                     info.JsonPath = file;

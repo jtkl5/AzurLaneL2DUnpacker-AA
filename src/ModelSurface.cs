@@ -94,16 +94,16 @@ namespace AzurLaneL2D
         private SkinTags.Tip Rule(TouchZone zone)
         {
             SkinTags.Tip value;
-            if(Tips==null || Editing || SelectedZone!=null || zone==null || zone.ManualClick || zone.ManualDrag || string.IsNullOrEmpty(zone.Drawable)) return null;
+            if(Tips==null || EditMode || SelectedZone!=null || zone==null || zone.ManualClick || zone.ManualDrag || string.IsNullOrEmpty(zone.Drawable)) return null;
             return Tips.TryGetValue(zone.Drawable,out value) ? value : null;
         }
         internal bool TipVisible(TouchZone zone)
         {
-            if(zone==null || zone.Inactive || !ShowZones) return false;
+            if(zone==null || zone.Inactive || (!ShowZones && !EditMode)) return false;
             var rule=Rule(zone);
             var live=model as CubismModel;
             if(rule!=null && live!=null) return rule.Visible(live.SelectedLabel,InTransition);
-            return !InTransition && (Editing || SelectedZone!=null || Tips==null || Tips.Count==0 || zone.ManualClick || zone.ManualDrag || string.IsNullOrEmpty(zone.Drawable));
+            return !InTransition && (EditMode || SelectedZone!=null || Tips==null || Tips.Count==0 || zone.ManualClick || zone.ManualDrag || string.IsNullOrEmpty(zone.Drawable));
         }
         private PointF? TipCenter(TouchZone zone, float pixels)
         {
@@ -121,7 +121,7 @@ namespace AzurLaneL2D
         }
         internal PointF? GazeAt(Point pos)
         {
-            if(!FollowPointer || Capture || GestureActive || Editing || InTransition || Width<1 || Height<1 || !ClientRectangle.Contains(pos)) return null;
+            if(!FollowPointer || Capture || GestureActive || EditMode || InTransition || Width<1 || Height<1 || !ClientRectangle.Contains(pos)) return null;
             var p=ModelPoint(pos);
             return new PointF(Math.Max(-1,Math.Min(1,(p.X-.5f)*2)),Math.Max(-1,Math.Min(1,(.5f-p.Y)*2)));
         }
@@ -131,6 +131,7 @@ namespace AzurLaneL2D
             get { return transitioning; }
             set { transitioning=value; if(value) hoveredTip=null; }
         }
+        public bool EditMode;
         public bool Editing;
         public event Action<TouchZone> Tapped;
         public event Action<TouchZone> HoldReleased;
@@ -361,13 +362,14 @@ namespace AzurLaneL2D
         internal event Action<TouchZone> DragCancelled;
         internal Action<TouchZone> PointerDownZone;
         public event Action<TouchZone, PointF, PointF, bool> Dragged;
-        public event Action<RectangleF> BoxDrawn;
+        public event Action<PointF> PointMoved;
+        public event Action<TouchZone> PointSelected;
         private Point pressed;
         internal int DragThreshold = 10;
         private bool panning, tracking, moved;
         private MouseButtons gestureButton;
         internal bool GestureActive { get { return tracking || panning; } }
-        internal TouchZone HeldZone { get { return tracking && !moved && !consumedOnDown && !Editing ? pressedZone : null; } }
+        internal TouchZone HeldZone { get { return tracking && !moved && !consumedOnDown && !EditMode ? pressedZone : null; } }
         private int holdStep;
         internal int HoldStep
         {
@@ -376,7 +378,7 @@ namespace AzurLaneL2D
         }
         internal readonly System.Diagnostics.Stopwatch HoldClock = new System.Diagnostics.Stopwatch();
         internal event Action UserInput;
-        private RectangleF outline;
+        private PointF? movingCenter;
 
         private const int Texture2D = 0x0DE1, Float = 0x1406, UnsignedShort = 0x1403, UnsignedByte = 0x1401;
         private const int Rgba = 0x1908, AlphaTest = 0x0BC0, StencilTest = 0x0B90;
@@ -398,7 +400,7 @@ namespace AzurLaneL2D
                 return Math.Min(radius, scene.Height * pixels * factor);
             }
         }
-        // Render-only. Neither mouse dispatch nor editor placement reads these offsets.
+        // Edit selection uses the rendered centers. Normal gestures use the model geometry.
         private readonly Dictionary<TouchZone, PointF> drawnCenters = new Dictionary<TouchZone, PointF>();
         private readonly System.Diagnostics.Stopwatch cameraClock = System.Diagnostics.Stopwatch.StartNew();
         private PointF targetOffset;
@@ -1019,7 +1021,7 @@ namespace AzurLaneL2D
 
         private void EaseCamera(double dt)
         {
-            if (manualFraming || Editing || GestureActive) return;
+            if (manualFraming || EditMode || GestureActive) return;
             float k = (float)(1 - Math.Exp(-12 * dt));
             offset.X += (targetOffset.X - offset.X) * k;
             offset.Y += (targetOffset.Y - offset.Y) * k;
@@ -1029,7 +1031,7 @@ namespace AzurLaneL2D
         private void LayoutControls()
         {
             if (model == null || Profile == null || InTransition || scene.IsEmpty || Width < 64 || Height < 64 ||
-                manualFraming || Editing || GestureActive) return;
+                manualFraming || EditMode || GestureActive) return;
             var live = model as CubismModel;
             string pose = live == null ? null : live.SelectedLabel;
             if (model.SpineEngine != null) pose = model.SpineEngine.CurrentIdle;
@@ -1147,7 +1149,7 @@ namespace AzurLaneL2D
 
         private bool OwnsMarker(TouchZone zone, PointF point)
         {
-            if (Editing || InTransition || Profile == null || Profile.DisableTouch) return true;
+            if (EditMode || InTransition || Profile == null || Profile.DisableTouch) return true;
             var hits = CandidatesAt(point);
             return hits.ClickZone == zone || hits.DragZone == zone;
         }
@@ -1168,10 +1170,51 @@ namespace AzurLaneL2D
             LayoutMarker(zone, pixels, rule, MarkerRadius, PreviewTheme.Dpi(this)/96f);
         }
 
+        private sealed class MarkerHistory
+        {
+            internal PointF Center, Candidate, Direction;
+            internal int Pending, Missing;
+        }
+        private readonly Dictionary<TouchZone, MarkerHistory> history = new Dictionary<TouchZone, MarkerHistory>();
+        private int historyRevision;
+
         private void LayoutMarker(TouchZone zone, float pixels, SkinTags.Tip rule, float radius, float unit)
         {
             float gap = 2f*radius + 4f*unit;
             var anchor = VisibleMarker(zone, pixels, rule, radius);
+            MarkerHistory previous = null;
+            if (model.SpineEngine != null)
+            {
+                if (GestureActive || EditMode || historyRevision != model.PoseRevision)
+                {
+                    history.Clear();
+                    historyRevision = model.PoseRevision;
+                }
+                if (!GestureActive && !EditMode && !zone.Inactive)
+                {
+                    if (history.TryGetValue(zone, out previous))
+                    {
+                        if (!anchor.HasValue && ++previous.Missing <= 2) anchor = previous.Center;
+                        else if (anchor.HasValue)
+                        {
+                            previous.Missing = 0;
+                            float x = anchor.Value.X - previous.Center.X, y = anchor.Value.Y - previous.Center.Y;
+                            double distance = Math.Sqrt(x*x + y*y);
+                            if (distance > .08)
+                            {
+                                if (Math.Abs(anchor.Value.X - previous.Candidate.X) + Math.Abs(anchor.Value.Y - previous.Candidate.Y) > .02)
+                                    previous.Pending = 0;
+                                previous.Candidate = anchor.Value;
+                                if (++previous.Pending < 3) x = y = 0;
+                            }
+                            else previous.Pending = 0;
+                            float gain = distance <= .004 ? 1 : (float)Math.Min(.42, .016 / distance);
+                            anchor = previous.Center = new PointF(previous.Center.X + x*gain, previous.Center.Y + y*gain);
+                        }
+                    }
+                    else if (anchor.HasValue) history[zone] = previous = new MarkerHistory { Center = anchor.Value };
+                }
+            }
             if (!anchor.HasValue) return;
             PointF p = anchor.Value;
             var view = VisibleCanvas(radius*(rule == null ? 1 : rule.ScaleX) + 3,
@@ -1182,6 +1225,15 @@ namespace AzurLaneL2D
             {
                 var shifted = new PointF(p.X + rule.X*unit/w, p.Y - rule.Y*unit/h);
                 if (view.Contains(shifted) && HitDetection.Contains(model, zone, shifted, out area)) p = shifted;
+            }
+            if (previous != null && !previous.Direction.IsEmpty && Crowded(p, pixels, gap + 3*unit))
+            {
+                var held = new PointF(p.X + previous.Direction.X*gap/w, p.Y + previous.Direction.Y*gap/h);
+                if (view.Contains(held) && !Crowded(held, pixels, gap))
+                {
+                    drawnCenters[zone] = held;
+                    return;
+                }
             }
             if (Crowded(p, pixels, gap) || !OwnsMarker(zone, p))
             {
@@ -1216,6 +1268,7 @@ namespace AzurLaneL2D
                 for (float d = gap+.01f; float.IsInfinity(best) && d <= Width+Height; d += gap)
                     ring(d, false);
                 if (float.IsInfinity(best)) return;
+                if (previous != null) previous.Direction = new PointF((chosen.X-p.X)*w/gap, (chosen.Y-p.Y)*h/gap);
                 p = chosen;
             }
             drawnCenters[zone] = p;
@@ -1271,7 +1324,7 @@ namespace AzurLaneL2D
             float pixels = Math.Min(Width / model.Size.X, Height / model.Size.Y) * zoom;
             DrawScene(Width, Height, pixels, offset, false);
             if (Immersive && Width >= 128 && Height >= 72) DrawHarbor();
-            if (ShowZones && Profile != null && (!InTransition || (Tips!=null && Tips.Count>0))) DrawZones(pixels);
+            if ((ShowZones || EditMode) && Profile != null && (!InTransition || (Tips!=null && Tips.Count>0))) DrawZones(pixels);
             SwapBuffers(dc);
         }
 
@@ -1476,24 +1529,27 @@ namespace AzurLaneL2D
             glBlendFunc(One, OneMinusSrcAlpha);
             glColor4f(1, 1, 1, 1);
             drawnCenters.Clear();
-            if (TimedTarget != null && !InTransition)
+            if (!EditMode && TimedTarget != null && !InTransition)
             {
                 DrawMarker(MarkerCenter(TimedTarget), markers[1], pixels);
                 return;
             }
             foreach (var zone in Profile.Zones)
             {
-                if (!TipVisible(zone)) continue;
+                if (!TipVisible(zone) || (movingCenter.HasValue && zone == SelectedZone)) continue;
                 var rule = Rule(zone);
                 var capability = InteractionProfile.Capability(model, zone);
-                if (capability == ZoneCapability.None && !Editing && zone != SelectedZone) continue;
+                if (capability == ZoneCapability.None && !EditMode && zone != SelectedZone) continue;
                 int style = zone == SelectedZone ? 1 : MarkerStyle(capability);
                 PlaceMarker(zone, pixels, rule);
                 DrawMarker(TipCenter(zone, pixels), markers[style], pixels, rule);
             }
-            if (!outline.IsEmpty)
-                DrawMarker(new PointF(outline.X + outline.Width / 2, outline.Y + outline.Height / 2), markers[1], pixels);
-            if(hoveredTip!=null && !Capture && !Editing && TipVisible(hoveredTip) && Profile.Zones.Contains(hoveredTip))
+            if (movingCenter.HasValue && SelectedZone != null)
+            {
+                drawnCenters[SelectedZone] = movingCenter.Value;
+                DrawMarker(movingCenter, markers[1], pixels);
+            }
+            if(hoveredTip!=null && !Capture && !EditMode && TipVisible(hoveredTip) && Profile.Zones.Contains(hoveredTip))
                 DrawTip(hoveredTip,pixels);
         }
 
@@ -1637,7 +1693,7 @@ namespace AzurLaneL2D
             base.OnResize(e);
             hoveredTip=null;
             ResetMotionSampling();
-            if (!GestureActive && !manualFraming && !Editing) CenterView();
+            if (!GestureActive && !manualFraming && !EditMode) CenterView();
             LayoutControls();
             Invalidate();
         }
@@ -1805,6 +1861,35 @@ namespace AzurLaneL2D
             base.WndProc(ref m);
         }
 
+        private TouchZone EditTarget(PointF point)
+        {
+            TouchZone nearest = null;
+            float best = MarkerRadius * MarkerRadius;
+            foreach (var pair in drawnCenters)
+            {
+                if (pair.Key.Inactive || !Profile.Zones.Contains(pair.Key)) continue;
+                float dx = (pair.Value.X - point.X) * model.Size.X * pressPixels;
+                float dy = (pair.Value.Y - point.Y) * model.Size.Y * pressPixels;
+                float distance = dx*dx + dy*dy;
+                if (distance > best) continue;
+                nearest = pair.Key;
+                best = distance;
+            }
+            if (nearest != null) return nearest;
+            foreach (var zone in Profile.Zones)
+                if (!zone.Inactive && zone.Bounds(model).Contains(point)) return zone;
+            return null;
+        }
+
+        private void PreviewMove(Point location)
+        {
+            if (SelectedZone == null) return;
+            var box = SelectedZone.CenteredBox(model, ModelPoint(location));
+            if (box.IsEmpty) return;
+            movingCenter = new PointF(box.X + box.Width/2, box.Y + box.Height/2);
+            Invalidate();
+        }
+
         protected override void OnMouseDown(MouseEventArgs e)
         {
             base.OnMouseDown(e);
@@ -1814,20 +1899,35 @@ namespace AzurLaneL2D
                 (e.Button != MouseButtons.Left && e.Button != MouseButtons.Right)) return;
             if (UserInput != null) UserInput();
             gestureButton = e.Button;
-            panning = e.Button == MouseButtons.Right || (Profile.DisableTouch && !Editing);
+            panning = e.Button == MouseButtons.Right || (Profile.DisableTouch && !EditMode);
             tracking = !panning;
             moved = false;
             anchor = pressed = e.Location;
             consumedOnDown = suppressClick = false;
             pressPixels = Math.Min(Width / model.Size.X, Height / model.Size.Y) * zoom;
             pressPoint = ModelPoint(pressed);
-            var candidates = tracking && !Editing ? CandidatesAt(pressPoint) : new InteractionProfile.Candidates();
+            if (EditMode)
+            {
+                HoldStep = 0;
+                HoldClock.Reset();
+                pressedZone = dragZone = null;
+                if (tracking)
+                {
+                    var target = Editing ? SelectedZone : EditTarget(pressPoint);
+                    if (target == null) { tracking = false; panning = true; }
+                    else if (Editing) PreviewMove(pressed);
+                    else if (PointSelected != null) PointSelected(target);
+                }
+                Capture = true;
+                return;
+            }
+            var candidates = tracking ? CandidatesAt(pressPoint) : new InteractionProfile.Candidates();
             pressedZone = candidates.ClickZone;
             dragZone = candidates.DragZone;
             HoldStep = 0;
             HoldClock.Reset();
             if (pressedZone != null) HoldClock.Start();
-            if (tracking && !Editing && pressedZone == null && dragZone == null)
+            if (tracking && pressedZone == null && dragZone == null)
             {
                 tracking = false;
                 panning = true;
@@ -1855,7 +1955,7 @@ namespace AzurLaneL2D
             if (!Capture)
             {
                 TouchZone tip=null;
-                if(ShowZones && ready && !Editing && !InTransition && Profile!=null && !Profile.DisableTouch && Width>0 && Height>0)
+                if(ShowZones && ready && !EditMode && !InTransition && Profile!=null && !Profile.DisableTouch && Width>0 && Height>0)
                 {
                     var point=ModelPoint(e.Location);
                     var hits = CandidatesAt(point);
@@ -1865,17 +1965,20 @@ namespace AzurLaneL2D
                 if(hoveredTip!=tip) { hoveredTip=tip; Invalidate(); }
                 return;
             }
+            if (EditMode && tracking)
+            {
+                moved |= PastThreshold(e.Location);
+                if (Editing || moved) PreviewMove(e.Location);
+                return;
+            }
             if (tracking && !moved)
             {
                 if (!PastThreshold(e.Location) || HoldStep > 0) return;
-                if (!Editing)
+                if (dragZone == null)
                 {
-                    if (dragZone == null)
-                    {
-                        HoldClock.Reset();
-                        tracking = false;
-                        panning = true;
-                    }
+                    HoldClock.Reset();
+                    tracking = false;
+                    panning = true;
                 }
             }
             if (panning)
@@ -1895,13 +1998,7 @@ namespace AzurLaneL2D
             // Once a hold fires, keep capture until release, even with pointer drift.
             if (HoldStep > 0) return;
             moved = true;
-            PointF a = pressPoint, b = GesturePoint(e.Location);
-            if (Editing)
-            {
-                outline = RectangleF.FromLTRB(Math.Min(a.X,b.X), Math.Min(a.Y,b.Y), Math.Max(a.X,b.X), Math.Max(a.Y,b.Y));
-                Invalidate();
-            }
-            else if (Dragged != null) Dragged(dragZone, a, b, false);
+            if (Dragged != null) Dragged(dragZone, pressPoint, GesturePoint(e.Location), false);
         }
 
         private PointF GesturePoint(Point point)
@@ -1939,19 +2036,19 @@ namespace AzurLaneL2D
 
         internal void CancelPendingTap()
         {
-            if (!tracking || moved || Editing || consumedOnDown) return;
+            if (!tracking || moved || EditMode || consumedOnDown) return;
             CancelGesture();
         }
 
         internal void CancelGesture()
         {
-            var interrupted = tracking && moved && !Editing ? dragZone : null;
+            var interrupted = tracking && moved && !EditMode ? dragZone : null;
             HoldStep = 0;
             HoldClock.Reset();
             tracking = panning = moved = false;
             gestureButton = MouseButtons.None;
             pressedZone = dragZone = null;
-            outline = RectangleF.Empty;
+            movingCenter = null;
             if (Capture) Capture = false;
             if (interrupted != null && DragCancelled != null) DragCancelled(interrupted);
             Invalidate();
@@ -1962,14 +2059,12 @@ namespace AzurLaneL2D
             // Clear state before callbacks, which can throw or replace the model.
             var zone = pressedZone;
             var drag = dragZone;
-            var box = outline;
             tracking = false;
             pressedZone = dragZone = null;
-            outline = RectangleF.Empty;
-            if (Editing)
+            movingCenter = null;
+            if (EditMode)
             {
-                Invalidate();
-                if (box.Width > 0.005f && box.Height > 0.005f && BoxDrawn != null) BoxDrawn(box);
+                if ((Editing || moved || PastThreshold(point)) && PointMoved != null) PointMoved(ModelPoint(point));
             }
             else if (HoldStep > 0 && zone != null && HoldReleased != null) HoldReleased(zone);
             else if (moved && Dragged != null) Dragged(drag, pressPoint, GesturePoint(point), true);

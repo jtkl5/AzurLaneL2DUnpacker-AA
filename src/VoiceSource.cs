@@ -1,6 +1,7 @@
 ﻿using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Web.Script.Serialization;
@@ -219,7 +220,7 @@ namespace AzurLaneL2D
 
         private static Skin Lookup(string path)
         {
-            string name = Regex.Replace(Path.GetFileName(path), @"(?i)(?:\.model3\.json|\.skel(?:\.dat)?|\.json)$", "");
+            string name = Regex.Replace(Path.GetFileName(path), @"(?i)(?:\.model3\.json|\.skel(?:\.dat)?|\.png|\.json)$", "");
             if (AppUtil.IsAsmr(name)) return null;
             Skin skin;
             if (Skins.Value.TryGetValue(name, out skin)) return skin;
@@ -312,9 +313,11 @@ namespace AzurLaneL2D
             return skin == null ? 0 : MainCount(skin.Package * 10);
         }
 
+        private const string CuePattern = @"^(main_\d+|touch_[12]|touch_head|feeling[1-5]|[a-z_]+?)(?:_(\d{1,2}))?$";
+
         private static string OathSubtitle(Skin skin, string stem)
         {
-            var match = Regex.Match(stem, @"^(main_\d+|touch_[12]|touch_head|feeling[1-5]|[a-z_]+?)(?:_(\d{1,2}))?$");
+            var match = Regex.Match(stem, CuePattern);
             if (!match.Success) return null;
             int id = skin.Package * 10;
             if (match.Groups[2].Success)
@@ -346,7 +349,7 @@ namespace AzurLaneL2D
             return skin == null || skin.Index <= 0 ? "" : "_" + skin.Index;
         }
 
-        private static string Field(string action)
+        internal static string Field(string action)
         {
             switch (action)
             {
@@ -374,6 +377,73 @@ namespace AzurLaneL2D
             return 0;
         }
 
+        internal static bool IsVoiceEntry(string cue, string line)
+        {
+            return !Regex.IsMatch(cue, @"^(?:id(?:_|$)|\d+$)", RegexOptions.IgnoreCase) &&
+                (string.IsNullOrWhiteSpace(line) || !line.Trim().All(char.IsDigit));
+        }
+
+        internal static string VoiceTitle(string cue)
+        {
+            string stem = Regex.Replace(cue.ToLowerInvariant(), "_ex1100$", "");
+            var match = Regex.Match(stem, CuePattern);
+            string field = Field(match.Success ? match.Groups[1].Value : stem);
+            if (field.StartsWith("main_", StringComparison.Ordinal)) return "主界面 " + field.Substring(5);
+            switch (field)
+            {
+                case "headtouch": return "摸头";
+                case "touch2": return "特殊触摸";
+                case "touch": return "普通触摸";
+                case "home": return "回港";
+                case "unlock": return "获得";
+                case "login": return "登录";
+                case "detail": return "查看详情";
+                case "profile": return "自我介绍";
+                case "mission": return "任务提醒";
+                case "mission_complete": return "任务完成";
+                case "mail": return "邮件提醒";
+                case "expedition": return "委托完成";
+                case "upgrade": return "强化成功";
+                case "battle": return "战斗开始";
+                case "win_mvp": return "胜利";
+                case "lose": return "失败";
+                case "skill": return "技能";
+                case "hp_warning": return "血量告急";
+                case "feeling1": return "失望";
+                case "feeling2": return "陌生";
+                case "feeling3": return "友好";
+                case "feeling4": return "喜欢";
+                case "feeling5": return "爱";
+                case "propose": return "誓约";
+                case "gift_prefer": return "喜欢的礼物";
+                case "gift_dislike": return "不喜欢的礼物";
+                case "vote": return "投票";
+                default: return cue;
+            }
+        }
+
+        internal static IEnumerable<string> PaintingCues(string path)
+        {
+            var skin = Lookup(path);
+            Dictionary<string, object> row;
+            if (skin == null) yield break;
+            foreach (int id in new[] { skin.SkinId, skin.Package * 10 }.Distinct())
+            {
+            if (!FindWords(id, out row)) continue;
+            foreach (var pair in row)
+            {
+                if (string.IsNullOrWhiteSpace(pair.Value as string) || !IsVoiceEntry(pair.Key, pair.Value as string) ||
+                    pair.Key == "name" || pair.Key == "painting" ||
+                    pair.Key == "drop_descrip" || pair.Key.StartsWith("voice_key")) continue;
+                if (pair.Key == "main")
+                {
+                    for (int i=1; i<=MainCount(id); i++) yield return "main_" + i;
+                }
+                else yield return VoiceLibrary.CueName(pair.Key);
+            }
+            }
+        }
+
         public static string Subtitle(string modelPath, string cue)
         {
             if (string.IsNullOrEmpty(cue)) return null;
@@ -383,7 +453,7 @@ namespace AzurLaneL2D
             if (key.EndsWith("_ex1100", StringComparison.Ordinal))
                 return OathSubtitle(skin, key.Substring(0, key.Length - "_ex1100".Length));
 
-            var match = Regex.Match(key, @"^(main_\d+|touch_[12]|touch_head|feeling[1-5]|[a-z_]+?)(?:_(\d{1,2}))?$");
+            var match = Regex.Match(key, CuePattern);
             if (!match.Success) return null;
             int index = match.Groups[2].Success ? int.Parse(match.Groups[2].Value) : 0;
             int id = skin.SkinId;

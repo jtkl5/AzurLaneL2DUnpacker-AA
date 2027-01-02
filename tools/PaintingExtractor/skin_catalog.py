@@ -106,8 +106,8 @@ def build(cn):
         row = rows.setdefault(key, {})
         row.update(Hull=ship.get('type', -1), Nation=ship.get('nationality', -1), Theme=skin['shop_type_id'])
         for field, name in [('bg_sp', 'Special'), ('bg', 'Background')]:
-            value = str(skin[field])
-            if re.fullmatch('[1-9][0-9]{0,7}', value):
+            value = str(skin[field] or '').strip()
+            if value != '0' and re.fullmatch('[A-Za-z0-9_-]{1,32}', value):
                 row[name] = value
         music = skin['bgm'].strip()
         if re.fullmatch('[a-zA-Z0-9_-]{1,100}', music):

@@ -89,7 +89,7 @@ namespace AzurLaneL2D
         private readonly CheckBox automatic = Option("自动", "自动互动");
         private readonly ComboBox zones = Picker(), clicks = Picker(), drags = Picker(), bindings = Picker(), library = Picker();
         private readonly NumericUpDown delay = new NumericUpDown { Minimum = -10000, Maximum = 10000, Increment = 50, Width = 104 };
-        private readonly Button draw = new DrawerButton("重新框选");
+        private readonly Button draw = new DrawerButton("移动触点");
         private bool binding, fetching;
         private TouchZone Zone { get { return zones.SelectedItem as TouchZone; } }
 
@@ -111,6 +111,7 @@ namespace AzurLaneL2D
             drawerTimer.Stop();
             drawerClock.Reset();
             drawerOpen = open;
+            SyncEditMode();
             ((DrawerToggleButton)options).DrawerOpen = open;
             if (pageFade != null) { pageFade.Dispose(); pageFade = null; }
             bool snap = immediate || !Application.MessageLoop || !Visible || !IsHandleCreated || immersed || loadingChromeHidden;
@@ -422,12 +423,13 @@ namespace AzurLaneL2D
                     if (pageFade != null) pageFade.Dispose();
                     pageFade = drawerTimer.Enabled ? null : LoadingFadeCover.FreezeControl(body);
                     editorPage = index;
+                    SyncEditMode();
                     if (index == 0) outlines.Checked = true;
                     SetDrawing(false);
                     for (int n = 0; n < pageCount; n++)
                     { pages[n].Visible = n == index; tabs[n].Selected = n == index; tabs[n].Invalidate(); }
                     if (pageFade != null) pageFade.Fade(160);
-                    surface.SelectedZone = editor.Visible && index == 0 ? Zone : null;
+                    surface.SelectedZone = surface.EditMode ? Zone : null;
                     surface.Invalidate();
                 };
             }
@@ -448,10 +450,10 @@ namespace AzurLaneL2D
             var importWords = new DrawerButton("导入字幕");
             var browse = new DrawerButton("导入语音");
 
-            var select = Card(pages[0], 12, 126, "选择触点");
+            var select = Card(pages[0], 12, 126, "编辑触点");
             Place(select, zones, 38, 32);
             Actions(select, 80, draw, add, remove);
-            var actions = Card(pages[0], 148, 324, "动作与语音绑定");
+            var actions = Card(pages[0], 148, 350, "动作与语音绑定");
             int top = 36;
             foreach (var box in new[] { clicks, drags, bindings })
             {
@@ -460,7 +462,7 @@ namespace AzurLaneL2D
                 top += 62;
             }
             Actions(actions, 226, trial, restore);
-            Place(actions, EditorHint("点画面中的触点可选中并试播。\n修改会自动保存到当前皮肤。"), 270, 42);
+            Place(actions, EditorHint("编辑模式下点击画布仅选中或移动触点，不触发互动。\n修改会自动保存到当前皮肤。"), 270, 68);
 
             tips.SetToolTip(oath, "同一角色的皮肤共享此开关。手动绑定与试听始终播放所选文件。");
             oath.CheckedChanged += delegate { ChangeOath(); };
@@ -535,10 +537,10 @@ namespace AzurLaneL2D
                 };
             }
             tips.SetToolTip(zones, "选中的触点会显示为金色。也可直接点击画面中的触点。");
-            tips.SetToolTip(draw, "框选触点位置，保留动作绑定。自定义触点默认跟随画面部件；按住 Shift 可固定位置。");
+            tips.SetToolTip(draw, "点击或拖动触点，保留动作绑定。自定义触点默认跟随画面部件；按住 Shift 可固定位置。");
             tips.SetToolTip(clicks, "选择点击此触点时播放的动作；列表中的实际动作标识保持原样。");
             tips.SetToolTip(drags, "有配套动作时可按拖动方向自动选择，也可手动指定动作。");
-            tips.SetToolTip(bindings, "选择触点的语音，或保留自动匹配。");
+            tips.SetToolTip(bindings, "编辑触点的语音，或保留自动匹配。");
             tips.SetToolTip(browse, "选择游戏 .b / .acb 语音包，或 WAV 文件。");
             tips.SetToolTip(interact, "点击或拖动圆形触点。左键平移，滚轮缩放。");
             tips.SetToolTip(outlines, "显示触点和悬停提示，隐藏后仍可互动。");
@@ -589,17 +591,18 @@ namespace AzurLaneL2D
             drags.SelectionChangeCommitted += delegate { if (Zone != null) { Zone.Drag = Choice(drags); Zone.ManualDrag=true; SaveProfile(); } };
             bindings.SelectionChangeCommitted += delegate { if (Zone != null) { Zone.Cue = Choice(bindings); SaveProfile(); } };
             draw.Click += delegate { SetDrawing(!surface.Editing); };
-            surface.BoxDrawn += delegate(RectangleF bounds)
+            surface.PointSelected += delegate(TouchZone zone) { zones.SelectedItem = zone; };
+            surface.PointMoved += delegate(PointF targetCenter)
             {
                 if (Zone == null) return;
                 bool custom = string.IsNullOrEmpty(Zone.Drawable);
                 TouchZone follow = null;
                 if (custom && (ModifierKeys & Keys.Shift) == 0)
-                    follow = surface.EnclosedMarker(bounds);
+                    follow = surface.EnclosedMarker(Zone.CenteredBox(model, targetCenter));
                 SetDrawing(false);
-                if (surface.InTransition || !Zone.Reposition(model, bounds, follow))
+                if (surface.InTransition || !Zone.MoveCenter(model, targetCenter, follow))
                 {
-                    ShowNotice("请等动作结束并切换到该触点可见的画面再框选，原设置已保留。");
+                    ShowNotice("请等动作结束并切换到该触点可见的画面再移动触点，原设置已保留。");
                     return;
                 }
                 if (custom) ShowNotice(follow == null ? "自定义触点已固定位置" : "自定义触点跟随「" + follow.Name + "」");
@@ -805,7 +808,7 @@ namespace AzurLaneL2D
         private void SelectZone()
         {
             SetDrawing(false);
-            surface.SelectedZone = editor.Visible && editorPage == 0 ? Zone : null;
+            surface.SelectedZone = surface.EditMode ? Zone : null;
             draw.Enabled = clicks.Enabled = drags.Enabled = bindings.Enabled = Zone != null;
             if (Zone != null)
             {
@@ -817,12 +820,24 @@ namespace AzurLaneL2D
             surface.Invalidate();
         }
 
+        private void SyncEditMode()
+        {
+            bool editing = drawerOpen && editorPage == 0;
+            if (editing == surface.EditMode) return;
+            surface.CancelGesture();
+            surface.EditMode = editing;
+            SetDrawing(false);
+            surface.SelectedZone = editing ? Zone : null;
+            surface.Invalidate();
+        }
+
         private void SetDrawing(bool enabled)
         {
+            enabled = enabled && surface.EditMode && Zone != null;
             surface.Editing = enabled;
             if (enabled) outlines.Checked = true;
-            surface.Cursor = enabled ? Cursors.Cross : Cursors.Hand;
-            draw.Text = enabled ? "取消框选" : "重新框选";
+            surface.Cursor = enabled ? Cursors.SizeAll : Cursors.Hand;
+            draw.Text = enabled ? "完成移动" : "移动触点";
         }
 
         private void ShowNotice(string message)

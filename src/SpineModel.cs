@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Drawing;
 using System.Globalization;
 using System.IO;
+using System.Linq;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Text.RegularExpressions;
@@ -100,6 +101,11 @@ namespace AzurLaneL2D
 
     internal abstract class SpineTouchModel : PreviewModel
     {
+        internal override void OverlayExpression(string label)
+        {
+            foreach (var layer in TouchLayers) layer.SetExpression(label);
+        }
+
         protected void CheckIdleFrame()
         {
             if (Clips.Count == 0) return;
@@ -177,7 +183,13 @@ namespace AzurLaneL2D
         {
             bounds = RectangleF.Empty;
             SpineHotspotMeta item;
-            if (string.IsNullOrEmpty(hit) || !hotspots.TryGetValue(hit, out item)) return false;
+            if (string.IsNullOrEmpty(hit)) return false;
+            if (!hotspots.TryGetValue(hit, out item))
+            {
+                string[] aliases = hit == "touch_special" ? new[] { "1", "11" } :
+                    hit == "touch_head" ? new[] { "3", "33" } : hit == "touch_body" ? new[] { "2" } : null;
+                if (aliases == null || !aliases.Any(k => hotspots.TryGetValue(k, out item))) return false;
+            }
             bounds = new RectangleF((Origin.X + item.X) / Size.X, (Origin.Y - item.Y - item.Height) / Size.Y,
                 item.Width / Size.X, item.Height / Size.Y);
             return bounds.IntersectsWith(new RectangleF(0, 0, 1, 1));
@@ -214,6 +226,42 @@ namespace AzurLaneL2D
                 region.Area += mesh.HitArea;
             }
             return region;
+        }
+
+        private readonly Dictionary<string, BoneTouchAnchor> anchors = new Dictionary<string, BoneTouchAnchor>();
+
+        protected void BindPose(float duration)
+        {
+            PoseRevision++;
+            anchors.Clear();
+            foreach (var layer in TouchLayers) layer.BeginSamples();
+            string[] ids = { "TouchHead", "TouchSpecial", "TouchBody" };
+            for (int i = 0; i < 10; i++)
+            {
+                Apply(duration * i / 10f);
+                foreach (var existing in anchors.Values) existing.Validate(Size);
+                if (i % 2 == 0)
+                    foreach (var layer in TouchLayers) layer.SampleSlots(i / 2);
+                foreach (string id in ids)
+                {
+                    if (anchors.ContainsKey(id)) continue;
+                    var r = Resolve(id);
+                    if (r.Area <= 0) continue;
+                    RectangleF box;
+                    PointF center;
+                    if (HitDetection.Measure(r, r.Box, out box, out center) <= 0) continue;
+                    foreach (var layer in TouchLayers)
+                    {
+                        var anchor = layer.BindBone(r, center);
+                        if (anchor == null) continue;
+                        anchors[id] = anchor;
+                        break;
+                    }
+                }
+            }
+            foreach (var existing in anchors.Values) existing.Validate(Size);
+            foreach (var layer in TouchLayers) layer.RestartSampling();
+            Apply(0);
         }
 
         private Region Resolve(string id)
@@ -267,10 +315,16 @@ namespace AzurLaneL2D
 
         internal override bool TryTouchBounds(string drawable, out RectangleF bounds)
         {
-            var r = Resolve(drawable);
-            bounds = RectangleF.Empty;
-            if (r == null || r.Area <= 0) return false;
-            var b = r.Box;
+            BoneTouchAnchor fixedPart;
+            RectangleF b;
+            if (drawable != null && anchors.TryGetValue(drawable, out fixedPart)) b = fixedPart.Bounds;
+            else
+            {
+                var r = Resolve(drawable);
+                bounds = RectangleF.Empty;
+                if (r == null || r.Area <= 0 || PoseRevision > 0) return false;
+                b = r.Box;
+            }
             bounds = RectangleF.FromLTRB((Origin.X+b.Left)/Size.X, (Origin.Y-b.Bottom)/Size.Y,
                 (Origin.X+b.Right)/Size.X, (Origin.Y-b.Top)/Size.Y);
             return true;
@@ -290,8 +344,21 @@ namespace AzurLaneL2D
 
         internal override bool TryTouchAnchor(string drawable, RectangleF viewRect, out PointF anchor)
         {
+            BoneTouchAnchor fixedPart;
+            if (drawable != null && anchors.TryGetValue(drawable, out fixedPart))
+            {
+                var center = fixedPart.Center;
+                anchor = new PointF((Origin.X + center.X) / Size.X, (Origin.Y - center.Y) / Size.Y);
+                if (viewRect.Contains(anchor)) return true;
+                RectangleF visible;
+                TryTouchBounds(drawable, out visible);
+                visible.Intersect(viewRect);
+                anchor = new PointF(visible.X + visible.Width / 2, visible.Y + visible.Height / 2);
+                return !visible.IsEmpty;
+            }
             var r = Resolve(drawable);
             anchor = PointF.Empty;
+            if (PoseRevision > 0) return false;
             if (r == null || r.Area <= 0) return false;
             var view = RectangleF.FromLTRB(viewRect.Left*Size.X-Origin.X, Origin.Y-viewRect.Bottom*Size.Y,
                 viewRect.Right*Size.X-Origin.X, Origin.Y-viewRect.Top*Size.Y);
@@ -367,6 +434,7 @@ namespace AzurLaneL2D
         {
             float duration = 0;
             foreach (var layer in layers) duration = Math.Max(duration, layer.SelectClip(clip));
+            if (Engine != null) BindPose(duration);
             return duration;
         }
 
@@ -382,6 +450,69 @@ namespace AzurLaneL2D
         }
     }
 
+    internal sealed class BoneTouchAnchor
+    {
+        private readonly Bone bone;
+        private readonly PointF start, local;
+        private readonly RectangleF reference;
+
+        internal BoneTouchAnchor(Bone bone, PointF center, RectangleF box)
+        {
+            this.bone = bone;
+            start = center;
+            reference = box;
+            var p = bone.AppliedPose;
+            float det = p.A * p.D - p.B * p.C;
+            float x = center.X - p.WorldX, y = center.Y - p.WorldY;
+            local = new PointF((p.D*x - p.B*y)/det, (p.A*y - p.C*x)/det);
+        }
+
+        private bool unstable;
+        private PointF canvasSize, last;
+        private bool ready;
+        internal void Validate(PointF canvas)
+        {
+            canvasSize = canvas;
+            var p = Project();
+            if (Math.Abs(p.X - start.X) > canvas.X * .04f ||
+                Math.Abs(p.Y - start.Y) > canvas.Y * .04f) unstable = true;
+        }
+
+        internal PointF Center
+        {
+            get
+            {
+                if (unstable) return start;
+                var position = Project();
+                if (!canvasSize.IsEmpty && ready)
+                {
+                    float x = (position.X - last.X) / canvasSize.X, y = (position.Y - last.Y) / canvasSize.Y;
+                    if (x*x + y*y > .02f*.02f) return last;
+                }
+                ready = true;
+                return last = position;
+            }
+        }
+
+        private PointF Project()
+        {
+            var p = bone.AppliedPose;
+            return new PointF(p.WorldX + p.A*local.X + p.B*local.Y,
+                p.WorldY + p.C*local.X + p.D*local.Y);
+        }
+
+        internal RectangleF Bounds
+        {
+            get
+            {
+                var p = Center;
+                var box = reference;
+                box.Offset(p.X - start.X, p.Y - start.Y);
+                return box;
+            }
+        }
+    }
+
     // Some skeletons label every slot with a serial number. Keep the configured
     // centre and follow local motion using nearby, persistent slot identities.
     internal sealed class SpineAnchor
@@ -389,20 +520,23 @@ namespace AzurLaneL2D
         private struct Sample
         {
             public SpineModel Layer;
-            public int Slot;
+            public BoneTouchAnchor Bone;
             public PointF Start;
             public float Distance;
         }
 
+        private readonly int revision;
         private readonly Sample[] nearest = new Sample[3];
         private readonly PreviewModel frame;
         private readonly RectangleF area;
         private readonly PointF origin;
         private readonly float reach;
+        private PointF lastDelta;
 
         internal SpineAnchor(PreviewModel frame, RectangleF area)
         {
             this.frame = frame;
+            revision = frame.PoseRevision;
             this.area = area;
             origin = new PointF((area.X + area.Width / 2) * frame.Size.X - frame.Origin.X,
                 frame.Origin.Y - (area.Y + area.Height / 2) * frame.Size.Y);
@@ -414,7 +548,7 @@ namespace AzurLaneL2D
 
         internal bool Matches(PreviewModel model, RectangleF rect)
         {
-            return frame == model && area == rect;
+            return frame == model && area == rect && revision == model.PoseRevision;
         }
 
         internal void Consider(SpineModel layer)
@@ -422,7 +556,7 @@ namespace AzurLaneL2D
             for (int i = 0; i < layer.Meshes.Length; i++)
             {
                 RectangleF box;
-                if (!layer.SlotBounds(i, out box)) continue;
+                if (!layer.StableSlot(i, reach, frame.Size, out box)) continue;
                 float size = Math.Max(box.Width, box.Height);
                 if (size < reach * .12f || size > reach * 2) continue;
                 var center = new PointF(box.X + box.Width / 2, box.Y + box.Height / 2);
@@ -433,7 +567,7 @@ namespace AzurLaneL2D
                 {
                     if (nearest[j].Layer != null && nearest[j].Distance <= distance) continue;
                     for (int k = nearest.Length - 1; k > j; k--) nearest[k] = nearest[k - 1];
-                    nearest[j] = new Sample { Layer = layer, Slot = i, Start = center, Distance = distance };
+                    nearest[j] = new Sample { Layer = layer, Bone = layer.BoneAt(i, center, box), Start = center, Distance = distance };
                     break;
                 }
             }
@@ -445,17 +579,24 @@ namespace AzurLaneL2D
             int count = 0;
             foreach (var sample in nearest)
             {
-                RectangleF box;
-                if (sample.Layer == null || !sample.Layer.SlotBounds(sample.Slot, out box)) continue;
-                float x = box.X + box.Width / 2 - sample.Start.X;
-                float y = box.Y + box.Height / 2 - sample.Start.Y;
+                if (sample.Bone == null) continue;
+                var point = sample.Bone.Center;
+                float x = point.X - sample.Start.X;
+                float y = point.Y - sample.Start.Y;
                 if (x * x + y * y > reach * reach) continue;
                 dx += x;
                 dy += y;
                 count++;
             }
             var result = area;
-            if (count > 0) result.Offset(dx / count / frame.Size.X, -dy / count / frame.Size.Y);
+            if (count > 0)
+            {
+                var delta = new PointF(dx / count / frame.Size.X, -dy / count / frame.Size.Y);
+                // A hidden layer may briefly park its entire rig off screen.
+                float x = delta.X - lastDelta.X, y = delta.Y - lastDelta.Y;
+                if (x*x + y*y < .02f*.02f) lastDelta = delta;
+            }
+            result.Offset(lastDelta);
             result.Intersect(new RectangleF(0, 0, 1, 1));
             return result;
         }
@@ -490,7 +631,13 @@ namespace AzurLaneL2D
         private readonly SkeletonClipping clipping = new SkeletonClipping();
         private static readonly int[] Quad = { 0, 1, 2, 2, 3, 0 };
         private readonly Animation idle;
-        private Animation animation, pose;
+        private Animation animation, pose, expression;
+
+        internal void SetExpression(string label)
+        {
+            var face = string.IsNullOrEmpty(label) ? null : skeleton.Data.FindAnimation(label);
+            expression = face != null && face.Duration == 0 ? face : null;
+        }
         private float previousTime = -1;
         private float[] vertices = new float[8];
 
@@ -533,6 +680,63 @@ namespace AzurLaneL2D
         private readonly TouchPart[] touchParts;
         private readonly Mesh[] meshesBySlot;
 
+        private RectangleF[,] samples;
+        internal void BeginSamples() { samples = new RectangleF[5, Meshes.Length]; }
+        internal void RestartSampling() { previousTime = -1; }
+
+        internal void SampleSlots(int step)
+        {
+            for (int i = 0; i < Meshes.Length; i++)
+                if (meshesBySlot[i].Alpha > .05f) SlotBounds(i, out samples[step, i]);
+        }
+
+        internal bool StableSlot(int index, float reach, PointF canvas, out RectangleF box)
+        {
+            box = RectangleF.Empty;
+            if (samples == null || !SlotBounds(index, out box)) return false;
+            float min = float.MaxValue, max = 0;
+            for (int i = 0; i < 5; i++)
+            {
+                var b = samples[i, index];
+                float area = b.Width * b.Height;
+                if (area <= 0 || b.Width > canvas.X*.7f || b.Height > canvas.Y*.7f) return false;
+                max = Math.Max(max, area);
+                min = Math.Min(min, area);
+                if (max > min*2) return false;
+                for (int j = 0; j < i; j++)
+                {
+                    var a = samples[j, index];
+                    float dx = b.X - a.X + (b.Width - a.Width)/2;
+                    float dy = b.Y - a.Y + (b.Height - a.Height)/2;
+                    float limit = Math.Min(reach * (i-j == 1 || i-j == 4 ? .45f : .85f), Math.Min(canvas.X, canvas.Y)*.065f);
+                    if (dx*dx + dy*dy > limit*limit) return false;
+                }
+            }
+            return true;
+        }
+
+        internal BoneTouchAnchor BoneAt(int slot, PointF center, RectangleF box)
+        {
+            var bone = skeleton.Slots.Items[slot].Bone;
+            var p = bone.AppliedPose;
+            if (Math.Abs(p.A*p.D - p.B*p.C) < .000001f) return null;
+            return new BoneTouchAnchor(bone, center, box);
+        }
+
+        internal BoneTouchAnchor BindBone(Region region, PointF center)
+        {
+            int best = -1;
+            double largest = 0;
+            for (int i = 0; i < meshesBySlot.Length; i++)
+            {
+                var mesh = meshesBySlot[i];
+                if (mesh.HitArea <= largest || !region.Pieces.Contains(mesh)) continue;
+                largest = mesh.HitArea;
+                best = i;
+            }
+            return best < 0 ? null : BoneAt(best, center, region.Box);
+        }
+
         internal bool SlotBounds(int index, out RectangleF box)
         {
             box = RectangleF.Empty;
@@ -570,7 +774,7 @@ namespace AzurLaneL2D
             name = Regex.Replace(name, @"^(?:(?:[0-9]+|zb|yb|left|right|l|r|a|b|pose[0-9]*|yc[0-9]*)_)+", "");
             name = Regex.Replace(name, @"_chunse$", "");
             name = Regex.Replace(name, @"(?:_[0-9]+)+$", "");
-            name = Regex.Replace(name, @"^(head|face|body|chest|breast|xiong|shenti|qugan|zui|meimao|yanbai|yanzhu)(?:_?[ablr]+)?[0-9]+$", "$1");
+            name = Regex.Replace(name, @"^(head|face|body|chest|breast|xiong|shenti|qugan|zui|mm|meimao|yanbai|yanzhu)(?:_?[ablr]+)?[0-9]+$", "$1");
             name = Regex.Replace(name, @"^(breast|chest|shenti|xiong|qugan|body|head|face|lian)_?[ablr]$", "$1");
             switch (name)
             {
@@ -751,7 +955,9 @@ namespace AzurLaneL2D
             var resting = Engine == null ? idle : skeleton.Data.FindAnimation(Engine.CurrentIdle) ?? idle;
             animation = pose == null ? selected : resting;
             previousTime = -1;
-            return animation == null ? 0 : animation.Duration;
+            float duration = animation == null ? 0 : animation.Duration;
+            if (Engine != null) BindPose(duration);
+            return duration;
         }
 
         public override void Apply(float time)
@@ -762,6 +968,7 @@ namespace AzurLaneL2D
             bool reset = previousTime < 0 || delta < 0 || delta > 0.25f;
             if (!reset) skeleton.Update(delta);
             if (animation != null) animation.Apply(skeleton, -1, time, false, null, 1, MixFrom.Setup, false, false, false);
+            if (expression != null) expression.Apply(skeleton, -1, 0, false, null, 1, MixFrom.Setup, false, false, false);
             if (pose != null) pose.Apply(skeleton, -1, 0, false, null, 1, MixFrom.Setup, false, false, false);
             skeleton.UpdateWorldTransform(reset ? Physics.Reset : Physics.Update);
             previousTime = time;

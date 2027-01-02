@@ -113,7 +113,7 @@ namespace AzurLaneL2D
             }
             else
             {
-                if (text && (Icon == "switch" || Icon == "fullscreen"))
+                if (text && (Icon == "switch" || Icon == "fullscreen" || Icon == "restart"))
                 {
                     int gap = Px(4);
                     int width = TextRenderer.MeasureText(g, Text, Font, new Size(int.MaxValue, int.MaxValue), PreviewTheme.LabelFlags).Width;
@@ -601,6 +601,9 @@ namespace AzurLaneL2D
                 CloseMotionPicker();
                 if (ChangeForm != null) ChangeForm();
             };
+            var resetPose = new PreviewButton("restart", "重置姿态", false) { Visible = spine };
+            resetPose.Click += delegate { ResetSpinePose(); };
+            bar.Controls.Add(resetPose);
             bar.Controls.AddRange(new Control[] { badge, previewTitle, toggles, options, qualityButton,
                 bgToggle, formButton, background, immerse });
             if (switchView != null)
@@ -738,6 +741,11 @@ namespace AzurLaneL2D
                 };
                 immerse.Text = compact ? "沉浸" : "沉浸全屏";
                 placeRight(background, Px(34));
+                if (spine)
+                {
+                    resetPose.IconOnly = compact || tight;
+                    placeRight(resetPose, Px(resetPose.IconOnly ? 34 : 106));
+                }
                 if (ChangeForm != null)
                 {
                     formButton.Text = (wide ? "切至" : "") + TargetLabel;
@@ -1033,6 +1041,11 @@ namespace AzurLaneL2D
                 live.LipLevel = audio.Cue == null ? -1 : audio.Level;
                 live.Gaze=surface.PointerGaze;
             }
+            if (spine && spineFaceUntil != DateTime.MinValue && DateTime.UtcNow >= spineFaceUntil && !audio.Speaking)
+            {
+                model.OverlayExpression(null);
+                spineFaceUntil = DateTime.MinValue;
+            }
             model.Apply(seconds * motionRate);
             // A new idle can still contain the previous scene's touch meshes.
             // Only wait for the initial blend, not the smoothing on every loop.
@@ -1045,7 +1058,8 @@ namespace AzurLaneL2D
             // from the previous pose and use the same centers as hit testing.
             if (idleFallback != null && !surface.InTransition && seconds >= Math.Min(.25f, duration * .4f) &&
                 profile.Zones.Any(zone => zone.Center(model).HasValue)) idleFallback = null;
-            bool textOnly = audio.Cue == null && captionCue != null && seconds >= captionStart && seconds < captionEnd;
+            bool textOnly = audio.Cue == null && captionCue != null && (spine && DateTime.UtcNow < spineCaptionUntil ||
+                seconds >= captionStart && seconds < captionEnd);
             string text = audio.Speaking || textOnly ? caption : "";
             if (subtitle.Text != text)
             {
@@ -1336,11 +1350,17 @@ namespace AzurLaneL2D
                 if (checkControls && currentIdle == destination) idleFallback = model.Clips[0].Label;
                 return;
             }
-            if (profile != null && profile.AutoPlay && !once && clips.SelectedIndex == 0 &&
+            if (profile != null && profile.AutoPlay && !once && (clips.SelectedIndex == 0 ||
+                (spine && currentIdle != model.SpineEngine.HomeIdle)) &&
                 DateTime.UtcNow >= nextAuto && !BusyWithInput && !surface.InTransition &&
                 (audio.Cue == null || (!touchVoiceStart.HasValue && voiceOffset == 0 && !manualPreview)))
             {
                 nextAuto = DateTime.UtcNow.AddSeconds(26);
+                if (spine && currentIdle != model.SpineEngine.HomeIdle)
+                {
+                    SpineVoice("main_" + random.Next(1, 4), "自动互动");
+                    return;
+                }
                 var candidates = model.Clips.Where(c => c.Label.StartsWith("main_") && interactionEvents.Allows(c.Label)).ToArray();
                 if (candidates.Length == 0)
                     candidates = model.Clips.Where(c => c.Label.StartsWith("touch_idle") ||
@@ -1423,6 +1443,7 @@ namespace AzurLaneL2D
                 captionCue = VoiceLibrary.CueName(action) + VoiceSource.Suffix(modelPath);
             }
             caption = VoiceSource.Subtitle(modelPath, captionCue) ?? "";
+            if (spine) ApplySpineFace(captionCue);
             int offset = audition ? 0 : profile.Delay + VoiceSource.DelayMs(modelPath, action);
             var cubism = model as CubismModel;
             if (!audition && cubism != null && offset == profile.Delay)
@@ -1551,22 +1572,48 @@ namespace AzurLaneL2D
             public void Dispose() { if(Still!=null) Still.Dispose(); Still=null; }
         }
 
+        private static void CacheBackground(string folder, string id, Image image)
+        {
+            string path = Path.Combine(folder, "star_level_bg_" + id + ".png");
+            string temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            try
+            {
+                Directory.CreateDirectory(folder);
+                try
+                {
+                    image.Save(temp, System.Drawing.Imaging.ImageFormat.Png);
+                    if (File.Exists(path)) File.Replace(temp, path, null);
+                    else File.Move(temp, path);
+                }
+                finally { File.Delete(temp); }
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+            catch (System.Runtime.InteropServices.ExternalException) { }
+        }
+
         // Match the exact game id. Keep the static poster while starting or recovering video.
         internal static BackgroundChoice FindBackground(string key,string cfg,SkinSource source,string folder)
         {
-            string[] ids=SkinTags.Load(cfg).Backgrounds(key).Distinct().ToArray();
+            string[] ids=SkinTags.Load(cfg).Backgrounds(key).Where(id => id != "0" &&
+                System.Text.RegularExpressions.Regex.IsMatch(id, @"\A[A-Za-z0-9_-]{1,32}\z")).Distinct().ToArray();
             if(ids.Length==0) throw new InvalidDataException("未找到背景编号。请在主界面筛选菜单选择游戏数据表目录。");
             var roots=new System.Collections.Generic.List<string>();
+            string cache=Environment.GetEnvironmentVariable("AZURLANE_BG_CACHE");
+            if(string.IsNullOrWhiteSpace(cache)) cache=Path.Combine(AppPaths.BaseDir,"CardCache","bg");
             if(Directory.Exists(folder)) roots.Add(folder);
+            roots.Add(cache);
             if(source!=null && !source.Remote) roots.Add(source.Root);
             using(var reader=source==null ? null : new SkinPortraitReader(source))
             {
+                for(int pass=0;pass<(reader==null ? 1 : 2);pass++)
                 foreach(string id in ids)
                 {
+                    bool cached=false;
                     var result=new BackgroundChoice { Id=id };
                     try
                     {
-                        foreach(string root in roots)
+                        if(pass==0) foreach(string root in roots)
                         {
                             foreach(string name in new[]{"bg-"+id,"star_level_bg_"+id,@"ui\star_level_bg_"+id,@"bg\star_level_bg_"+id})
                             {
@@ -1580,7 +1627,10 @@ namespace AzurLaneL2D
                                     {
                                         using(var image=Image.FromFile(path+ext))
                                             if((long)image.Width*image.Height<=32000000 && image.Width<=8192 && image.Height<=8192)
+                                            {
                                                 result.Still=new Bitmap(image);
+                                                cached=root==cache;
+                                            }
                                     }
                                     catch(ArgumentException) { }
                                     catch(OutOfMemoryException) { }
@@ -1589,13 +1639,14 @@ namespace AzurLaneL2D
                                 }
                             }
                         }
-                        if(result.Still==null && reader!=null)
+                        if(pass==1)
                         {
                             var line=reader.Read("bg:"+id);
                             if(!string.IsNullOrEmpty(line) && line[0]=='=')
                                 using(var buffer=new MemoryStream(Convert.FromBase64String(line.Substring(1))))
                                 using(var image=Image.FromStream(buffer)) result.Still=new Bitmap(image);
                         }
+                        if(result.Still!=null && !cached) CacheBackground(cache,id,result.Still);
                         if(result.Still!=null || result.Video!=null) return result;
                     }
                     catch { result.Dispose(); throw; }
@@ -1630,6 +1681,20 @@ namespace AzurLaneL2D
             }
         }
 
+        internal static BackgroundChoice ReadBackground(string key, AppConfig config, string folder)
+        {
+            string input=config.LastInput ?? "";
+            var source=!string.IsNullOrWhiteSpace(input) && Directory.Exists(input)
+                ? new SkinSource {Root=input} : null;
+            try { return FindBackground(key,config.GalleryData,source,folder); }
+            catch(InvalidDataException)
+            {
+                var remote=AndroidBridge.Find(System.Threading.CancellationToken.None,new System.Collections.Generic.List<string>()).FirstOrDefault();
+                if(remote==null) throw;
+                return FindBackground(key,config.GalleryData,remote,folder);
+            }
+        }
+
         private async void OriginalBackground()
         {
             int version=++backgroundVersion;
@@ -1639,16 +1704,7 @@ namespace AzurLaneL2D
             try
             {
                 using(var choice=await System.Threading.Tasks.Task.Run(delegate {
-                    string input=config.LastInput ?? "";
-                    var source=!string.IsNullOrWhiteSpace(input) && Directory.Exists(input)
-                        ? new SkinSource {Root=input} : null;
-                    try { return FindBackground(key,config.GalleryData,source,folder); }
-                    catch(InvalidDataException)
-                    {
-                        var remote=AndroidBridge.Find(System.Threading.CancellationToken.None,new System.Collections.Generic.List<string>()).FirstOrDefault();
-                        if(remote==null) throw;
-                        return FindBackground(key,config.GalleryData,remote,folder);
-                    }
+                    return ReadBackground(key,config,folder);
                 }))
                 {
                     if(version!=backgroundVersion || IsDisposed) return;
@@ -1807,9 +1863,11 @@ namespace AzurLaneL2D
                     NoteUserInput();
                     ResetInteraction();
                     StartClip(idle,null,false);
+                    if (spine) SaveSpine(idle);
                 };
                 poses.DropDownItems.Add(option);
             }
+            if (spine) poses.DropDownItems.Add("恢复默认姿态", null, delegate { ResetSpinePose(); });
             if(poses.DropDownItems.Count>1) menu.Items.Add(poses);
 
             menu.Items.Add(new ToolStripSeparator());
@@ -1882,9 +1940,9 @@ namespace AzurLaneL2D
         private void Tap(TouchZone zone)
         {
             interacted = true;
-            if (editor.Visible && editorPage == 0 && zone != null && zones.Items.Contains(zone)) zones.SelectedItem = zone;
+            if (surface.EditMode) return;
             if (zone != null) TriggerZone(zone);
-            else if (surface.ShowZones) ShowNotice("未点中区域，可在面板中重新框选");
+            else if (surface.ShowZones) ShowNotice("未点中区域，可在面板中移动触点");
         }
 
         private bool IsWaitingClip(string label)
@@ -1895,10 +1953,93 @@ namespace AzurLaneL2D
                 profile.States.After.ContainsValue(label);
         }
 
+        private DateTime spineCaptionUntil, spineFaceUntil;
+
+        private void ApplySpineFace(string cue)
+        {
+            var engine = model.SpineEngine;
+            string face = ExpressionCatalog.GetExpression(engine.Key, cue, oath.Checked);
+            model.OverlayExpression(engine.MapExpression(face));
+            spineFaceUntil = DateTime.UtcNow.AddSeconds(3);
+        }
+
+        private void SpineVoice(string voice, string title)
+        {
+            StopVoice();
+            automaticCue = voice;
+            activeCue = null;
+            PrepareVoice(null, false);
+            if (audio.Cue != null)
+            {
+                touchVoiceStart = timeOffset + clock.Elapsed.TotalSeconds;
+                SyncVoice(playing, true);
+            }
+            else
+            {
+                captionCue = VoiceLibrary.CueName(voice) + VoiceSource.Suffix(modelPath);
+                caption = VoiceSource.Subtitle(modelPath, captionCue) ?? "";
+                captionEnd = 0;
+                spineCaptionUntil = DateTime.UtcNow.AddSeconds(Math.Max(3, caption.Length / 4f));
+                ApplySpineFace(captionCue);
+            }
+            ShowNotice(title + " · 语音互动（保持 " + currentIdle.ToUpperInvariant() + " 待机）");
+        }
+
+        private void SaveSpine(string idle)
+        {
+            var engine = model.SpineEngine;
+            try
+            {
+                SpineStateStore.Save(engine.Key, idle == null ? null :
+                    new SpineSavedState { Idle = idle, Skin = engine.CurrentSkin });
+            }
+            catch (Exception ex) { ShowNotice("无法保存姿态 " + ex.Message); }
+        }
+
+        private void ResetSpinePose()
+        {
+            surface.CancelGesture();
+            NoteUserInput();
+            ResetInteraction();
+            StartClip(model.SpineEngine.HomeIdle, null, false);
+            SaveSpine(null);
+        }
+
+        private void RestoreSpine()
+        {
+            var engine = model.SpineEngine;
+            try
+            {
+                var saved = SpineStateStore.Load(engine.Key);
+                if (saved == null) return;
+                bool idle = !string.IsNullOrEmpty(saved.Idle) && engine.IsKnownIdle(saved.Idle) &&
+                    model.Clips.Any(c => c.Label == saved.Idle);
+                bool skin = !string.IsNullOrEmpty(saved.Skin) && model.HasSkin(saved.Skin);
+                if (!idle && !skin) return;
+                greetingChecked = true;
+                StartClip(idle ? saved.Idle : engine.HomeIdle, null, false);
+                if (skin && saved.Skin != engine.CurrentSkin)
+                {
+                    model.SetSkin(saved.Skin);
+                    engine.RefreshZones();
+                    SelectMotion();
+                }
+                ShowNotice("已恢复上次状态 · " + currentIdle.ToUpperInvariant() + " 待机");
+            }
+            catch (Exception ex) { ShowNotice("无法恢复姿态 " + ex.Message); }
+        }
+
         private void ExecuteSpineTrigger(TouchZone zone, SpineTriggerResult result)
         {
             interacted = true;
+            if (result.VoiceOnly)
+            {
+                SpineVoice(result.VoiceEvent, zone.Name);
+                return;
+            }
+            bool change = result.NextIdle != currentIdle || !string.IsNullOrEmpty(result.SkinChange);
             if (!string.IsNullOrEmpty(result.SkinChange)) model.SetSkin(result.SkinChange);
+            if (change) SaveSpine(result.NextIdle);
             if (string.IsNullOrEmpty(result.Action))
             {
                 StartClip(result.NextIdle, zone.Cue, false);
@@ -2427,6 +2568,7 @@ namespace AzurLaneL2D
             finally { binding = false; }
             UpdateOath();
             BindProfile();
+            if (spine) RestoreSpine();
             var loaded = model as CubismModel;
             clickSequence.Ensure(loaded, profile, true);
             interactionEvents.Ensure(loaded, profile, true);

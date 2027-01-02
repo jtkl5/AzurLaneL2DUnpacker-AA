@@ -405,9 +405,9 @@ namespace AzurLaneL2D
                     if(AppUtil.IsAsmr(key)) continue;
                     string[] ship;
                     if (!ships.TryGetValue(Number(body,"ship_group"), out ship)) ship = new[] {"未知","未知"};
-                    var background = Regex.Match(body, "(?m)^\\s*bg\\s*=\\s*\"?(\\d{1,8})\"?\\s*,").Groups[1].Value;
-                    var special=Regex.Match(body, "(?m)^\\s*bg_sp\\s*=\\s*\"?([1-9]\\d{0,7})\"?\\s*,").Groups[1].Value;
-                    if(key.Length>0 && special.Length>0) tags.specials[key]=special;
+                    var background = Regex.Match(body, "(?m)^\\s*bg\\s*=\\s*\"?([A-Za-z0-9_-]{1,32})\"?\\s*,").Groups[1].Value;
+                    var special=Regex.Match(body, "(?m)^\\s*bg_sp\\s*=\\s*\"?([A-Za-z0-9_-]{1,32})\"?\\s*,").Groups[1].Value;
+                    if(key.Length>0 && special.Length>0 && special!="0") tags.specials[key]=special;
                     if (key.Length>0 && background.Length>0 && background!="0") tags.backgrounds[key]=background;
                     if (key.Length > 0) tags.rows[key] = new[] {ship[0],ship[1],Label(2,Number(body,"shop_type_id"))};
                 }
@@ -905,7 +905,7 @@ namespace AzurLaneL2D
             foreach (ListViewItem row in _lvModels.Items)
             {
                 var m=(ModelInfo)row.Tag;
-                cards.Add(new SkinChoice { Model=m, Key=m.AssetName, Display=m.DisplayName, Type=m.KindLabel,
+                cards.Add(new SkinChoice { Model=m, Key=m.AssetName, Display=m.DisplayName, Type=m.DetailKind,
                     Star=Starred(m), State=m.Incomplete ? "不完整" : m.MissingForm!=null ? "缺另一形态" : "已解包" });
             }
             // A filter must never leave hidden deletion targets selected.

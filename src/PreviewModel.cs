@@ -20,6 +20,8 @@ namespace AzurLaneL2D
         public RectangleF TouchFrame = new RectangleF(0, 0, 1, 1);
         internal bool IsolatedFigure;
 
+        internal int PoseRevision { get; set; }
+        internal virtual void OverlayExpression(string label) { }
         internal virtual SpineRuleEngine SpineEngine { get { return null; } }
         internal virtual string ActiveSkinName { get { return ""; } }
         internal virtual bool HasSkin(string name) { return false; }

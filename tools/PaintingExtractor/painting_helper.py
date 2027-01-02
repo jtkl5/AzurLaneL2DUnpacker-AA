@@ -215,7 +215,7 @@ def spine_jobs(source: Path):
         yield path, deps
 
 
-def extract_spine_hotspots(env, primary_key):
+def rect_transforms(env):
     """Resolve RectTransforms in the common parent's space, ignoring external references."""
     names, nodes, children = {}, {}, {}
     for obj in env.objects:
@@ -255,6 +255,86 @@ def extract_spine_hotspots(env, primary_key):
     def rect(key, parent=None):
         return [axis(key, dim, parent[i] if parent else None) for i, dim in enumerate("xy")]
 
+    return nodes, children, name, rect
+
+
+def painting_meta(az, trim, target, stem):
+    nodes, children, name, rect = rect_transforms(az.reader.environment)
+    root = next(k for k in nodes if not nodes[k]["m_Father"]["m_PathID"]
+                and name(k).lower() == az.gameobject.name.lower())
+    frame = rect(root)
+    # Root scale and pivot position the painting on the game screen. The
+    # exported texture is in unscaled root coordinates, with Y pointing down.
+    rw, rh = [v[1] for v in frame]
+    frame = [(0, length, 1, 0) for length in (rw, rh)]
+    ox, oy = az.gameobject.global_offset.as_size()
+    width, height = trim[2] - trim[0], trim[3] - trim[1]
+    meta = dict(SchemaVersion=1, Width=width, Height=height, DefaultFace="0",
+                Hotspots=[], Faces=[], HasDrag=False)
+    parts = {"1": ("TouchSpecial", "特殊触摸"), "2": ("TouchBody", "普通触摸"),
+             "3": ("TouchHead", "摸头"), "drag": ("Drag", "切换形态")}
+    parts.update({"11": parts["1"], "33": parts["3"]})
+
+    def walk(parent, frame):
+        for child in children.get(parent, []):
+            current = rect(child, frame)
+            key = name(child).lower()
+            walk(child, current)
+            if key not in ("face", "face_sub", "drag") and not (
+                    name(parent).lower() == "touch" and key in parts):
+                continue
+            x, y = current
+            w, h = abs(x[1]*x[2]), abs(y[1]*y[2])
+            left = ox + rw/2 + x[0] - w/2 - trim[0]
+            top = oy + rh/2 - y[0] - h/2 - trim[1]
+            l, t = max(0, round(left)), max(0, round(top))
+            r, b = min(width, round(left+w)), min(height, round(top+h))
+            if r <= l or b <= t:
+                continue
+            pixels = dict(X=l, Y=t, Width=r-l, Height=b-t)
+            norm = dict(X=l/width, Y=t/height, Width=(r-l)/width, Height=(b-t)/height)
+            if key.startswith("face"):
+                meta["FaceRect" if key == "face" else "FaceSubRect"] = dict(**pixels, Normalized=norm)
+            else:
+                ident, title = parts[key]
+                meta["Hotspots"].append(dict(Id=ident, Name=title, Pixels=pixels, **norm))
+                meta["HasDrag"] |= key == "drag"
+
+    walk(root, frame)
+    face = meta.get("FaceRect")
+    if face and az.face_list:
+        from PIL import Image
+        folder = target / (stem + "_faces")
+        folder.mkdir(exist_ok=True)
+
+        def sprite(key, area):
+            obj = az.reader.get_object_by_path_id(path_id=az.face[key])
+            return obj.image.convert("RGBA").resize((area["Width"], area["Height"]), Image.Resampling.LANCZOS)
+
+        for key in az.face_list:
+            if key.endswith("_sub"):
+                continue
+            try:
+                with sprite(key, face) as patch:
+                    if key + "_sub" in az.face:
+                        sub = meta.get("FaceSubRect", face)
+                        with sprite(key + "_sub", sub) as overlay:
+                            patch.alpha_composite(overlay, (sub["X"]-face["X"], sub["Y"]-face["Y"]))
+                    save_png(patch, folder / (safe_component(key) + ".png"))
+                meta["Faces"].append(safe_component(key))
+            except Exception as exc:
+                human("Face patch %s: %s" % (key, exc))
+    with tempfile.NamedTemporaryFile(dir=target, delete=False) as stream:
+        temp = Path(stream.name)
+    try:
+        temp.write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
+        os.replace(temp, target / (stem + ".painting-meta.json"))
+    finally:
+        temp.unlink(missing_ok=True)
+
+
+def extract_spine_hotspots(env, primary_key):
+    nodes, children, name, rect = rect_transforms(env)
     for root, siblings in children.items():
         if root not in nodes:
             continue
@@ -533,7 +613,8 @@ def main() -> int:
         base_path = output_dir / (display_name + ".png")
 
         # A fast path for re-runs that only need the default illustration.
-        if args.skip_existing and not args.faces and complete_png(base_path):
+        if (args.skip_existing and not args.faces and complete_png(base_path) and
+                base_path.with_suffix(".painting-meta.json").exists()):
             skipped += 1
             continue
 
@@ -545,7 +626,7 @@ def main() -> int:
         az = None
         try:
             az = Azurpaint(root, relative)
-            az.load_dependencies(force_face_load=bool(args.faces))
+            az.load_dependencies(force_face_load=True)
             # A .ys prefab can reference a face bundle without the extension.
             if not any(f.lower().startswith("paintingface/") for f in az.files):
                 for filename in (display_name, display_name + ".ys"):
@@ -553,15 +634,18 @@ def main() -> int:
                     if face.is_file():
                         az.reader.load(face, is_face=True)
                         break
-            if args.faces:
-                fix_face_map(az, root)
-
+            fix_face_map(az, root)
             wrote_any = False
-
-            if not (args.skip_existing and complete_png(base_path)):
-                with az.create(trim=True, downscale=False) as image:
-                    save_png(image, base_path)
-                wrote_any = True
+            with az.create(trim=False, downscale=False) as canvas:
+                trim = canvas.getbbox()
+                if not (args.skip_existing and complete_png(base_path)):
+                    with canvas.crop(trim) as image:
+                        save_png(image, base_path)
+                    wrote_any = True
+            try:
+                painting_meta(az, trim, output_dir, display_name)
+            except Exception as exc:
+                human("Painting metadata %s: %s" % (display_name, exc))
 
             if args.faces:
                 for expression in list(az.face_list):

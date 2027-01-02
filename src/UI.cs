@@ -1638,7 +1638,7 @@ namespace AzurLaneL2D
                     if (imageRole == null && _typeFilter.SelectedIndex > 0 && (_typeFilter.Text == SkinPairs.Label ? !m.IsDual : m.KindLabel != _typeFilter.Text)) continue;
                     var item = new ListViewItem(string.IsNullOrEmpty(m.DisplayName) ? m.AssetName : m.DisplayName);
                     item.Tag = m;
-                    item.SubItems.Add(m.KindLabel);
+                    item.SubItems.Add(m.DetailKind);
                     item.SubItems.Add(m.AssetName);
                     item.SubItems.Add(m.MotionGroupCount > 0 ? m.MotionGroupCount.ToString() : "\u2014");
                     item.SubItems.Add(m.TextureCount.ToString());
@@ -1858,7 +1858,7 @@ namespace AzurLaneL2D
             }
             else
             {
-                _lblDetailInfo.Text = m.KindLabel + "\n" + dimensions + "\n" + size;
+                _lblDetailInfo.Text = m.DetailKind + "\n" + dimensions + "\n" + size;
                 _btnCopyJson.Text = "\u590D\u5236\u56FE\u7247\u8DEF\u5F84";
                 _lblThumbCaption.Text = m.Kind == "face"
                     ? "\u8868\u60C5\u5DEE\u5206\u9884\u89C8"
@@ -2613,7 +2613,7 @@ namespace AzurLaneL2D
             "二、导出皮肤\n" +
             "点击“手动解包”，选择“全部皮肤”，指定资源目录以外的输出位置，然后点“开始解包”。\n" +
             "• painting → PaintingOutput，重建透明 PNG。请保留同级的 paintings、paintingface 和贴图依赖。\n" +
-            "• 勾选“表情差分”会额外合成可用的表情（文件名带 _face_）。默认表情在主图中。\n" +
+            "• 勾选“表情差分”会额外合成可用的表情（文件名带 _face_）。有表情资源时默认导出互动贴片，整图差分需勾选。\n" +
             "• spinepainting → SpineOutput，导出骨架、图集描述与贴图。请一并保留同名的 _res 资源包。\n" +
             "• live2d → Live2DOutput，导出模型、贴图和动作。仅需这类资源时可选“仅 Live2D”。\n" +
             "自动查找中可直接搜索 L2D 或选择 Live2D 类型。遇到缺少 Unity 版本的包时，程序会自动以兼容模式重试。\n" +

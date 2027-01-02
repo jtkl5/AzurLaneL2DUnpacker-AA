@@ -9,7 +9,7 @@ namespace AzurLaneL2D
     internal sealed class SpineTriggerResult
     {
         internal string Action, NextIdle, SkinChange, VoiceEvent, Notice;
-        internal bool IsListSequence;
+        internal bool IsListSequence, VoiceOnly;
     }
 
     internal sealed class SpineRuleEngine
@@ -29,7 +29,8 @@ namespace AzurLaneL2D
         private readonly Queue<string> listQueue = new Queue<string>();
         private readonly Random random = new Random();
         private InteractionProfile profile;
-        private string gateAction, playingAction;
+        private string playingAction;
+        internal readonly string Key;
         internal bool HasOfficialRules { get; private set; }
         internal string HomeIdle { get; private set; }
         internal string CurrentIdle { get; private set; }
@@ -38,6 +39,7 @@ namespace AzurLaneL2D
         internal SpineRuleEngine(PreviewModel model, string key)
         {
             this.model = model;
+            Key = key;
             defaultSkin = CurrentSkin;
             labels = new HashSet<string>(model.Clips.Select(c => c.Label));
             CurrentIdle = HomeIdle = labels.Contains("normal") ? "normal" :
@@ -137,7 +139,7 @@ namespace AzurLaneL2D
         internal void Reset()
         {
             listQueue.Clear();
-            playingAction = gateAction = null;
+            playingAction = null;
             if (CurrentSkin != defaultSkin) model.SetSkin(defaultSkin);
             CurrentIdle = HomeIdle;
             RefreshZones();
@@ -150,7 +152,6 @@ namespace AzurLaneL2D
             playingAction = null;
             CurrentIdle = label;
             var incoming = routes.FirstOrDefault(r => r.To == label && r.From != label);
-            gateAction = incoming == null ? null : incoming.Action;
             if (incoming != null && incoming.From != incoming.To && !string.IsNullOrEmpty(incoming.Change) && CurrentSkin != incoming.Change)
                 model.SetSkin(incoming.Change);
             RefreshZones();
@@ -166,8 +167,7 @@ namespace AzurLaneL2D
         {
             if (entry == null) return false;
             var gate = entry.ActionEnable.FirstOrDefault(g => g.Name == playingAction) ??
-                entry.ActionEnable.FirstOrDefault(g => g.Name == CurrentIdle) ??
-                entry.ActionEnable.FirstOrDefault(g => g.Name == gateAction);
+                entry.ActionEnable.FirstOrDefault(g => g.Name == CurrentIdle);
             return gate != null && gate.Ignore.Contains(action);
         }
 
@@ -240,6 +240,7 @@ namespace AzurLaneL2D
                 click = !Blocked(BodyAction(id)) && !Blocked(zone.Click);
             bool drag = zone.ManualDrag ? !string.IsNullOrEmpty(zone.Drag) && !Blocked(zone.Drag) :
                 route != null && Matches(id).Any(r => r.Dual);
+            if (CurrentIdle != HomeIdle && BodyAction(id) != "" && !Blocked(BodyAction(id))) click = true;
             if (drag) return click ? ZoneCapability.ClickAndDrag : ZoneCapability.DragFree;
             return click ? ZoneCapability.Click : ZoneCapability.None;
         }
@@ -250,11 +251,30 @@ namespace AzurLaneL2D
                 id == "TouchSpecial" ? "touch_special" : "";
         }
 
+        internal bool IsBodyActionAllowedInCurrentIdle(string drawable, string action)
+        {
+            return !Blocked(action) && (CurrentIdle == HomeIdle ||
+                Matches(drawable).Any(r => r.From == CurrentIdle) ||
+                (labels.Contains(action + "_" + CurrentIdle) && !Blocked(action + "_" + CurrentIdle)));
+        }
+
         internal bool TryTrigger(TouchZone zone, bool isDrag, out SpineTriggerResult result)
         {
             result = null;
-            if (zone == null || zone.Inactive || (isDrag ? zone.ManualDrag : zone.ManualClick)) return false;
-            var choices = Matches(zone.Drawable).Where(r => !isDrag || r.Dual).ToArray();
+            if (zone == null || zone.Inactive) return false;
+            string body = BodyAction(zone.Drawable);
+            bool alternate = body != "" && CurrentIdle != HomeIdle;
+            if (!alternate && (isDrag ? zone.ManualDrag : zone.ManualClick)) return false;
+            var choices = Matches(zone.Drawable).Where(r => (!isDrag || r.Dual) &&
+                (!alternate || r.From == CurrentIdle)).ToArray();
+            if (alternate && choices.Length == 0)
+            {
+                bool allowed = !isDrag && IsBodyActionAllowedInCurrentIdle(zone.Drawable, body);
+                result = new SpineTriggerResult { VoiceOnly = !allowed, NextIdle = CurrentIdle,
+                    Action = allowed ? body + "_" + CurrentIdle : null,
+                    VoiceEvent = VoiceSource.Field(body) };
+                return true;
+            }
             if (choices.Length == 0) return false;
             var route = choices[random.Next(choices.Length)];
             listQueue.Clear();

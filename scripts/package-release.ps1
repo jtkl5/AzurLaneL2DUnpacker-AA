@@ -9,7 +9,7 @@ param(
 $ErrorActionPreference = 'Stop'
 if ($IncludeWikiTags -and !$ReleaseBundle) { throw '-IncludeWikiTags requires -ReleaseBundle.' }
 if ($IncludeLocalData -and !$ReleaseBundle) { throw '-IncludeLocalData requires -ReleaseBundle.' }
-$localTables = @('names.json','live-catalog.json','spine-catalog.json','voice-map.json','voice-map-extra.json',
+$localTables = @('names.json','live-catalog.json','spine-catalog.json','expression-catalog.json','voice-map.json','voice-map-extra.json',
     'ship_skin_words.json','voice-lines-extra.json','oath-lines.json','interaction-states.json','interaction-actions.json')
 $bundleTables = @()
 if ($IncludeLocalData) { $bundleTables += $localTables }
@@ -240,7 +240,7 @@ foreach ($dir in 'AiUpscale','CharacterSearch','PaintingExtractor','Voice','Wiki
 }
 
 $forbidden = @('tests','AGENTS.md','路径规划.md','fmod*','*FBX*','Live2DCubismCore*','spine-csharp*','ship_skin_words*','oath-lines*',
-    'wiki-tags.json','names.json','live-catalog.json','spine-catalog.json','skin-catalog.json','voice-map*','voice-lines*',
+    'wiki-tags.json','names.json','live-catalog.json','spine-catalog.json','expression-catalog.json','spine-state.json','skin-catalog.json','voice-map*','voice-lines*',
     'interaction-actions.json','interaction-states.json','settings.json','preview-*.txt','app-icon.png')
 # Match either path separator, including doubled backslashes in source literals.
 $personal = '(?i)(?:F:[\\/]+(?:huyu|MuMuPlayer)|C:[\\/]+Users[\\/]+Administrator|新建文[件]夹)'
